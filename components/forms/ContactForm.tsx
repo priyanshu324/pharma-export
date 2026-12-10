@@ -150,7 +150,7 @@ function ContactForm({ prefill }: { prefill: Partial<ContactValues> }) {
               <label
                 key={mode.value}
                 className={`flex cursor-pointer flex-col rounded-xl px-4 py-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent-500 ${
-                  checked ? "bg-white text-brand-900 shadow-sm" : "text-muted hover:text-brand-800"
+                  checked ? "bg-white text-brand-900 shadow-sm" : "text-slate-600 hover:text-brand-800"
                 }`}
               >
                 <input

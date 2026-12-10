@@ -1771,6 +1771,9 @@ def connect(uri: str) -> AsyncMongoClient:
     return AsyncMongoClient(uri, tz_aware=True, appname="pharma-export-api", serverSelectionTimeoutMS=8000)
 
 
+# P8 monitoring (app/monitoring.py): the maintenance worker's heartbeat and the last alert sent.
+SCHEMAS["heartbeats"] = {"bsonType": "object", "required": ["_id"], "properties": {"_id": {"enum": ["maintenance", "alerts"]}}}
+
 # P8: uploads the malware scanner flagged. Never served by any endpoint; kept for the security review.
 QUARANTINE_BUCKET = "quarantine"
 

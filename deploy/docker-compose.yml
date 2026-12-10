@@ -46,9 +46,44 @@ services:
       COOKIE_SECURE: "true"
       # The website container's address on the private network may change; trust the network range.
       TRUSTED_PROXIES: '["127.0.0.1","::1","172.16.0.0/12"]'
+      # P8: every upload is scanned by clamd before it is stored (production refuses MALWARE_SCAN=off).
+      MALWARE_SCAN: clamav
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      # The API runs with the least-privilege role (python -m app.cli db-role); schema work is the init-db service.
+      INIT_DB_ON_STARTUP: "false"
+    depends_on:
+      clamav: { condition: service_healthy }
     networks: [app]
 
-  # Scheduled housekeeping (quotation and eligibility expiry). The API also applies these lazily on reads.
+  # P8: ClamAV daemon (official image with preloaded signatures; freshclam inside keeps them current; the image has
+  # its own health check). Private network only: never publish port 3310 (clamd traffic is unauthenticated and
+  # unencrypted). Pin an exact version (for example clamav/clamav:1.5.1) after staging sign-off.
+  clamav:
+    image: clamav/clamav:1.5
+    restart: unless-stopped
+    volumes:
+      - clamav_db:/var/lib/clamav
+    networks: [app]
+
+  # One-off schema setup (collections, validators, indexes) with a database user allowed to change the schema:
+  #   docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile setup run --rm init-db
+  # deploy/.env.admin holds only MONGODB_URI for that user (git-ignored, mode 600, deleted after use).
+  init-db:
+    build: { context: ../backend }
+    profiles: [setup]
+    env_file: [.env, .env.admin]
+    environment:
+      ENVIRONMENT: production
+      FRONTEND_ORIGIN: https://${DOMAIN}
+      COOKIE_SECURE: "true"
+      MALWARE_SCAN: clamav
+    command: ["python", "-m", "app.cli", "init-db"]
+    networks: [app]
+
+  # Scheduled housekeeping (quotation and eligibility expiry, audit recovery, follow-up retries, receivable reminders),
+  # then the heartbeat and the system check that alerts audit viewers (app/monitoring.py). Monitor
+  # https://<domain>/api/health/worker from outside: it answers 503 when this worker stops completing runs.
   maintenance:
     build: { context: ../backend }
     restart: unless-stopped
@@ -58,6 +93,9 @@ services:
       FRONTEND_ORIGIN: https://${DOMAIN}
       COOKIE_SECURE: "true"
       INIT_DB_ON_STARTUP: "false"
+      MALWARE_SCAN: clamav
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
     command: ["sh", "-c", "while true; do python -m app.cli maintenance; sleep 1800; done"]
     networks: [app]
 
@@ -68,3 +106,4 @@ networks:
 volumes:
   caddy_data: {}
   caddy_config: {}
+  clamav_db: {}

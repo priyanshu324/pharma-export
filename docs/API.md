@@ -377,6 +377,22 @@ UTC days, inclusive; a reversed range is `422`) and `sort`:
 | quotations | `updated`, `created`, `valid_until` | `updated`, `created`, `valid_until` |
 | orders | `created`, `updated` | `updated`, `created`, `oldest` |
 
+## Health, system check and upload scanning (P8)
+
+| Method | Path | Access | Answer |
+|---|---|---|---|
+| GET | `/api/health` | public | `{"status": "ok"}` when the API and database answer (liveness) |
+| GET | `/api/health/ready` | public | 200 `{"status": "ok", "database": true, "malware_scanner": true}`; 503 with `"status": "unavailable"` when the database or (with scanning on) clamd is down |
+| GET | `/api/health/worker` | public | 200 `{"status": "ok", "minutes_since_last_run": n}`; 503 `"stale"` after `WORKER_STALE_MINUTES` without a completed maintenance run |
+| GET | `/api/admin/system/status` | `audit:view` | the system check: `status` (`ok` or `attention`), `problems` (plain sentences), `checks` (database topology, worker, follow-ups failed/overdue/stuck, pending audits per collection, incomplete payment/dispatch intents, malware scanner) |
+
+Every upload endpoint now scans the file first. New errors on any upload:
+
+| Status | Code | Meaning |
+|---|---|---|
+| 422 | `malware_detected` | the scanner flagged the file; it was not stored (kept in quarantine and audited as `document.malware_detected`) |
+| 503 | `scan_unavailable` | the scanner could not be reached or answered with an error; nothing was stored. `Retry-After: 120` |
+
 ## Rate limits
 
 Sign-in (per IP and per email), registration, email resend, password reset and token use have

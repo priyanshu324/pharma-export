@@ -41,7 +41,7 @@ export function LanguageSelector() {
         type="button"
         aria-expanded={open}
         aria-controls={menuId}
-        aria-label="Select language (current: English)"
+        aria-label="EN: select language (current: English)"
         onClick={() => setOpen((value) => !value)}
         className="inline-flex h-10 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-sm font-medium text-ink transition-colors hover:bg-mist hover:text-brand-800"
       >

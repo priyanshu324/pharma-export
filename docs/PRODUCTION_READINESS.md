@@ -12,6 +12,49 @@ infrastructure steps that cannot be completed in code (real company details, ver
 rules, a deployed environment), plus one recommended security control (malware scanning of
 uploads). Staff two-step sign-in, the other recommended control, was added after the audit.
 
+## Update after P8 (10 December 2026)
+
+Status in the four categories this project uses:
+
+| Category | Status |
+|---|---|
+| Development complete | **Yes.** Every phase to P8 is implemented and tested. |
+| Staging/UAT ready | **Yes, once the staging environment exists.** Deploy it from DEPLOYMENT.md and run its §12 checklist. |
+| Production ready | **No.** See the conditions below. |
+| External business/compliance tasks pending | **Yes.** Listed below. |
+
+Production needs:
+
+- staging sign-off;
+- tests with a real ClamAV, `mongodump`/`mongorestore` and Atlas point-in-time recovery (not available here);
+- the infrastructure accounts: Atlas, DNS, SMTP and the host;
+- the business tasks below;
+- explicit written authorization.
+
+Pending business decisions and tasks:
+
+- the receivable due period;
+- shelf-life thresholds;
+- the duplicate bank-transfer override authority;
+- RPO and RTO, and backup retention;
+- legal entity details, privacy policy and terms;
+- country and product verification from official sources;
+- the real catalogue.
+
+| Suite (10 Dec 2026) | Result |
+|---|---|
+| API tests, standalone MongoDB | **651 passed, 2 skipped** (transaction-path tests that need a replica set) |
+| API tests, replica set | **616 passed, 37 skipped** (standalone-only paths) |
+| `tsc`, ESLint (whole repository), UI tests | **0 errors, 0 problems, 8 of 8 passed** |
+| `next build` | **Succeeded** |
+| E2E smoke test against the production build | **78 passed, 0 failed** |
+| Playwright + axe at 375 and 1280 px against the production build | **72 passed** (no WCAG 2.1 A/AA violations) |
+| Restore verification rehearsal (copy into a separate database) | **Match**; tampering detected; the live database refused |
+| Database role rehearsal (auth-enabled MongoDB) | **13 of 13 checks**: audit log insert-only |
+| `npm audit --omit=dev` | **0 vulnerabilities**. With development packages included: 2 advisories (`cross-spawn`, `minimatch`, both through ESLint) |
+
+The tables below are the original Phase 9 audit, kept for history.
+
 ## Test results
 
 | Suite | Result |

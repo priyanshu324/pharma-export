@@ -66,6 +66,8 @@ API reference in development: http://127.0.0.1:8000/api/docs (disabled in produc
 |---|---|
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Every environment variable, website and API |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Production deployment, Atlas, domain, HTTPS, backups, monitoring |
+| [docs/MONITORING.md](docs/MONITORING.md) | Health checks, alerts, system check, incident response |
+| [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) | Backups, restore into a separate database, verification, rehearsal record |
 | [docs/API.md](docs/API.md) | API conventions, errors, security model and the endpoint list |
 | [docs/DATABASE.md](docs/DATABASE.md) | Collections, validation, indexes, files, retention |
 | [docs/TESTING.md](docs/TESTING.md) | Test suites and how to run them |

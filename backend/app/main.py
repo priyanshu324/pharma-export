@@ -16,7 +16,7 @@ from . import errors
 from .config import Settings, get_settings
 from datetime import UTC, datetime
 
-from . import audit, audited, followups, malware
+from . import audit, audited, followups, malware, monitoring
 from .db import QUARANTINE_BUCKET, connect, document_bucket, init_db
 from .routers import (
     admin,
@@ -174,13 +174,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for router in (admin_exports.router, auth.router, buyer.router, catalogue.router, portal.router, rfqs.router, portal_orders.router, admin.router,
                    admin_rfqs.router, admin_orders.router, admin_inventory.router, admin_catalogue.router, admin_compliance.router,
-                   admin_documents.router, enquiries.public_router, enquiries.admin_router, admin_staff.router, admin_audit.router):
+                   admin_documents.router, enquiries.public_router, enquiries.admin_router, admin_staff.router, admin_audit.router,
+                   admin_audit.system_router):
         app.include_router(router)
 
     @app.get("/api/health", tags=["health"])
     async def health() -> dict[str, str]:
+        """Liveness (container health check): the process answers and the database responds."""
         await app.state.client.admin.command("ping")
         return {"status": "ok"}
+
+    @app.get("/api/health/ready", tags=["health"])
+    async def ready() -> JSONResponse:
+        """Readiness for uptime monitors: database reachable and, when scanning is on, the malware scanner answering
+        (without it every upload is refused). No internal details."""
+        try:
+            await app.state.client.admin.command("ping")
+            db_ok = True
+        except Exception:  # noqa: BLE001
+            db_ok = False
+        scan_ok = settings.malware_scan == "off" or await malware.ping(settings)
+        ok = db_ok and scan_ok
+        return JSONResponse({"status": "ok" if ok else "unavailable", "database": db_ok, "malware_scanner": scan_ok},
+                            status_code=200 if ok else 503, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/health/worker", tags=["health"])
+    async def worker() -> JSONResponse:
+        """Worker freshness for uptime monitors: 503 when the maintenance worker has not completed a run recently."""
+        hb = await app.state.db.heartbeats.find_one({"_id": monitoring.WORKER}, {"last_ok_at": 1}) or {}
+        last = hb.get("last_ok_at")
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        minutes = round((datetime.now(UTC) - last).total_seconds() / 60) if last else None
+        fresh = minutes is not None and minutes <= settings.worker_stale_minutes
+        return JSONResponse({"status": "ok" if fresh else "stale", "minutes_since_last_run": minutes},
+                            status_code=200 if fresh else 503, headers={"Cache-Control": "no-store"})
 
     return app
 

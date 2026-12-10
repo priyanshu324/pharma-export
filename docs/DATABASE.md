@@ -256,3 +256,23 @@ document is rewritten.
   `pending` and pushes a `verification.history` entry.
 - **`maintenance_marks`** (new): `{_id: "<task>:<day>", at}`, so the daily receivables digest runs once per day.
 - No migration is needed: every new field is optional and the new collections start empty.
+
+## Monitoring, quarantine and database role (P8)
+
+| Collection | Contents |
+|---|---|
+| `heartbeats` | `_id: "maintenance"`: last start, last finish, `last_ok_at`, `last_ok`, `detail`, host of the maintenance worker. `_id: "alerts"`: fingerprint and time of the last system-check notice (repeat suppression). Written only by `app.monitoring` |
+| `quarantine.files` / `quarantine.chunks` | GridFS bucket of uploads the malware scanner flagged, once per SHA-256 (metadata: `sha256`, `signature`, `size`, `path`, `quarantined_at`). No endpoint serves it; the application role can only insert and read it |
+
+**Database role.** `app/db_roles.py` builds the `pharmaApp` role from the code's own collection list
+(`SCHEMAS`, `INDEXES`, GridFS buckets): `find`, `insert`, `update`, `remove`, `listIndexes` on business
+collections; **`find`, `insert`, `listIndexes` only** on `audit_logs` and the quarantine; `createIndex` on GridFS
+collections (GridFS checks its two indexes on first upload); `listCollections` on the database. No `collMod`,
+`drop`, `dropIndex`, `dropDatabase` or access to other databases. Print it with `python -m app.cli db-role`.
+A test fails if the application creates a collection the role does not cover.
+
+**Backup manifest.** `python -m app.cli backup-manifest` and `verify-restore` (`app/backup_verify.py`) read every
+non-system collection, GridFS included, in `_id` order and hash the exact BSON bytes; see DISASTER_RECOVERY.md.
+
+**Topology.** With `ENVIRONMENT=production` the API and the maintenance command refuse to start unless
+`hello` reports a replica set (`setName`) or a sharded cluster (`msg: "isdbgrid"`).

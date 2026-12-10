@@ -134,9 +134,8 @@ async def _reset_mfa(email: str) -> None:
 
 
 async def _maintenance() -> None:
-    """Scheduled housekeeping (run every 15-60 minutes): the same expiries the API also applies lazily on reads."""
-    from . import compliance, quotations
-
+    """Scheduled housekeeping (run every 15-60 minutes): the same expiries the API also applies lazily on reads,
+    then a heartbeat and the system check (app/monitoring.py)."""
     settings = get_settings()
     client = connect(settings.mongodb_uri)
     try:
@@ -144,24 +143,41 @@ async def _maintenance() -> None:
         from . import audited as _audited
 
         await _audited.ensure_production_topology(db, settings.environment)  # P8: never run production on standalone
-        expired_quotes = 0
-        while (n := await quotations.expire_due(db)):
-            expired_quotes += n
-        expired_approvals = await compliance.expire_due(db)
-        print(f"Maintenance done: {expired_quotes} quotation(s) and {expired_approvals} eligibility approval(s) expired.")
-        # Audit records and follow-ups still pending after an interrupted change, and follow-ups due for a retry.
-        from . import audited, followups
+        from . import monitoring
 
-        recovered = await audited.recover_all(db)
-        ran = await followups.run_due(db, settings)
-        print(f"Audit recovery: {recovered}; follow-ups: {ran}.")
-        from . import receivables
-
-        digest = await receivables.staff_digest(db, settings)
-        print(f"Receivables: overdue summary sent to {digest} finance user(s)." if digest else
-              "Receivables: no overdue summary (none overdue, already sent today, or RECEIVABLE_DUE_DAYS not set).")
+        started = datetime.now(UTC)
+        try:
+            await _maintenance_tasks(db, settings)
+        except Exception as exc:
+            await monitoring.beat(db, started=started, ok=False, detail=f"{type(exc).__name__}: {exc}")
+            raise
+        await monitoring.beat(db, started=started, ok=True, detail="completed")
+        snap = await monitoring.snapshot(db, settings)
+        alerted = await monitoring.alert_if_needed(db, settings, snap)
+        print(f"System check: {snap['status']}" + (f" ({len(snap['problems'])} problem(s); staff notified)" if alerted else ""))
     finally:
         await client.close()
+
+
+async def _maintenance_tasks(db, settings) -> None:
+    """The scheduled work itself; the caller records the heartbeat and runs the system check."""
+    from . import compliance, quotations
+    expired_quotes = 0
+    while (n := await quotations.expire_due(db)):
+        expired_quotes += n
+    expired_approvals = await compliance.expire_due(db)
+    print(f"Maintenance done: {expired_quotes} quotation(s) and {expired_approvals} eligibility approval(s) expired.")
+    # Audit records and follow-ups still pending after an interrupted change, and follow-ups due for a retry.
+    from . import audited, followups
+
+    recovered = await audited.recover_all(db)
+    ran = await followups.run_due(db, settings)
+    print(f"Audit recovery: {recovered}; follow-ups: {ran}.")
+    from . import receivables
+
+    digest = await receivables.staff_digest(db, settings)
+    print(f"Receivables: overdue summary sent to {digest} finance user(s)." if digest else
+          "Receivables: no overdue summary (none overdue, already sent today, or RECEIVABLE_DUE_DAYS not set).")
 
 
 async def _migrate_legacy_orders(apply: bool, actor_email: str | None, reason: str | None, expected: str | None) -> None:

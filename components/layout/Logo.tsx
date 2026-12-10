@@ -38,7 +38,6 @@ export function Logo({ tone = "dark", className = "" }: LogoProps) {
     <Link
       href={routes.home}
       className={`inline-flex shrink-0 items-center gap-2.5 ${className}`}
-      aria-label={`${brand.name} home`}
     >
       <LogoMark />
       <span className="flex flex-col leading-none">
@@ -51,6 +50,8 @@ export function Logo({ tone = "dark", className = "" }: LogoProps) {
           {brand.descriptor}
         </span>
       </span>
+      {/* The accessible name starts with the visible text (WCAG 2.5.3, label in name). */}
+      <span className="sr-only"> (home)</span>
     </Link>
   );
 }

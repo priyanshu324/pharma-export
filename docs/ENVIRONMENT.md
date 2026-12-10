@@ -72,6 +72,10 @@ missing, `FRONTEND_ORIGIN` is not https, `SECRET_KEY` is the placeholder or not 
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. Access logs carry method, path, status, duration and request id, never bodies, cookies or query strings. |
 | `SENTRY_DSN` | — | Optional error monitoring (install `requirements-prod.txt`). No personal data is sent. |
 | `WEB_CONCURRENCY` | `2` | Uvicorn worker processes in the container. |
+| `WORKER_STALE_MINUTES` | `90` | Minutes without a completed maintenance run before `/api/health/worker` answers 503 and the system check alerts (P8). |
+| `MALWARE_SCAN` | `off` | `clamav` scans every upload with a ClamAV daemon before it is stored; **required in production** (P8). |
+| `CLAMAV_HOST`, `CLAMAV_PORT` | `127.0.0.1`, `3310` | clamd address (the `clamav` service in docker-compose). Never expose it publicly. |
+| `CLAMAV_TIMEOUT_SECONDS` | `30` | Connect and reply timeout; a timeout refuses the upload (fail closed). |
 
 ## Deployment-only (`deploy/.env`)
 

@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     clamav_host: str = "127.0.0.1"
     clamav_port: int = Field(default=3310, ge=1, le=65535)
     clamav_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    # P8 monitoring: the maintenance worker counts as stale (alert, /api/health/worker 503) after this many minutes
+    # without a completed run. The worker runs every 30 minutes (deploy/docker-compose.yml).
+    worker_stale_minutes: int = Field(default=90, ge=5, le=1440)
     max_documents_per_request: int = 6
     max_documents_per_organization: int = 30
     # Controlled documents are kept at least this long after upload (company policy; confirm with legal advice).

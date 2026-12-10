@@ -37,7 +37,9 @@ export type Column<T> = { header: string; cell: (row: T) => ReactNode; align?: "
 
 export function SimpleTable<T>({ rows, columns, caption, empty, minWidth = 760 }: { rows: T[]; columns: Column<T>[]; caption: string; empty: string; minWidth?: number }) {
   return (
-    <div className="overflow-x-auto rounded-3xl border border-line bg-white shadow-[var(--shadow-card)]">
+    // A focusable, named region so keyboard users can scroll a table wider than the screen (WCAG 2.1.1).
+    <div role="region" aria-label={caption} tabIndex={0}
+      className="overflow-x-auto rounded-3xl border border-line bg-white shadow-[var(--shadow-card)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500">
       <table className="w-full text-left text-sm" style={{ minWidth }}>
         <caption className="sr-only">{caption}</caption>
         <thead className="border-b border-line bg-surface text-xs font-semibold uppercase tracking-wider text-muted">

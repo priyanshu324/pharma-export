@@ -27,6 +27,20 @@ router = APIRouter(
 )
 ViewAudit = Annotated[Auth, Depends(require_permission(Permission.AUDIT_VIEW))]
 
+# P8: the system check (app/monitoring.py) for the people who receive its alerts. Read-only.
+system_router = APIRouter(
+    prefix="/api/admin/system",
+    tags=["admin-audit"],
+    dependencies=[Depends(csrf_protect), Depends(require_permission(Permission.ADMIN_ACCESS, Permission.AUDIT_VIEW))],
+)
+
+
+@system_router.get("/status")
+async def system_status(request: Request, db: DbDep) -> dict:
+    from .. import monitoring
+
+    return await monitoring.snapshot(db, request.app.state.settings)
+
 EXPORT_LIMIT = 5000
 _FAILURE_ACTION = re.compile(r"(_failed|\.failed|\.rejected_spam)$")
 # Collections whose records carry a human reference (RFQ-2026-00001, SO-..., ENQ-...), searchable from the log.

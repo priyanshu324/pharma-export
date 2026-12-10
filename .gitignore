@@ -59,3 +59,6 @@ backend/migration-backups/
 # browser test output
 /test-results/
 /playwright-report/
+
+# Playwright (P8): signed-in browser state holds session cookies; never commit it.
+/playwright/.auth/

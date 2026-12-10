@@ -849,70 +849,86 @@ approve any figure, `0` included (audit finding H1).
   - The editor was checked by type-checking, UI tests and API tests, not by clicking through a draft in the
     browser: the dev database has no draft quotation, and none was created there.
 
-### P5 to P8 roadmap (backlog; nothing below is started)
+## P5-B to P8: dispatch integrity, refunds, receivables, production hardening (10 Dec 2026)
 
-- **P5-B, atomic and recoverable dispatch.**
-  - Use a transaction where supported; otherwise a durable dispatch intent with owner token and fencing,
-    extending the L4/P2 design.
-  - Revalidate everything at dispatch, with no partial stock or reservation movement and no duplicate ledger
-    movement on retry.
-  - Crash-point and concurrency tests on both topologies.
-- **P5-C, expiry and minimum shelf life at dispatch.**
-  - Revalidate expiry, block, release and quantity per allocated batch.
-  - Compliance-managed shelf-life rules by country, product or category, effective date and minimum
-    remaining life.
-  - Values are never invented, combinations never auto-approved, and a missing threshold is never treated
-    as approval.
-- **P5-D, duplicate bank-transfer detection.**
-  - Warn on a reused transaction reference.
-  - Refuse verification with a verified bank reference already in use.
-  - Concurrency-safe.
-  - A documented four-eyes override with full audit; no undocumented super-admin bypass.
-- **P5-E, crash-safe shipment creation.** Idempotent and recoverable on the L4 audited operations and
-  follow-ups. No duplicate shipments, no order left without one, and notifications only after persistence.
-- **P6.**
-  - H6: atomic audit coverage for the remaining actions.
-  - M2: durable email.
-  - M5: transactions required in production.
-- **P7.**
-  - H5: refunds, credit notes, reversals and chargebacks; cancellation with payments; no verification on
-    cancelled orders.
-  - M3: balance collection, receivables and reminders (no invented due period).
-  - An audited, four-eyes payment-schedule amendment workflow (added by P5-A).
-- **P8.**
-  - C1: git, CI/CD and rollback.
-  - C2: backup and restore drill.
-  - M6: external monitoring and alerts, including dispatch intents.
-  - M8: Playwright with axe at 375 and 1280 px.
-  - Segment boundaries, logging, upload security, rate limits.
-- **Security.**
-  - C5: ClamAV with an EICAR test.
-  - M4: privileged dual control.
-  - M7: tamper-evident audit.
-- **Business.**
-  - C3: legal entity information (not invented).
-  - C4: country and product verification from official sources (trading disabled until approved).
-  - C6: infrastructure.
-- **Low (L1–L6).** Tracked separately. No destructive cleanup without explicit approval.
+All four phases are **development complete** and committed in three commits:
+
+- `39083fd`: P5-B to P5-E, P6 and P7 part 1.
+- `098b776`: P7 complete and P8 part 1.
+- The P8 commit.
+
+| Phase | Delivered |
+|---|---|
+| P5-B | Atomic, idempotent dispatch: transaction where supported, otherwise a fenced dispatch intent; everything revalidated at dispatch; no duplicate ledger movement on retry |
+| P5-C | Expiry, release and quantity rechecked per allocated batch at dispatch; Compliance-managed minimum shelf-life rules (four eyes). **None seeded**: a missing rule is never treated as approval |
+| P5-D | Duplicate bank-transfer reference: warning when reported, refusal at verification. The override is **disabled** because no authority for it has been decided |
+| P5-E | Crash-safe shipment creation on the audited-operation and follow-up framework |
+| P6 | Refunds against verified payments (four eyes, never above the refundable amount, history kept); cancellation refused while payments await verification; audit atomicity for the remaining quotation, order, buyer, eligibility, document and stock actions; critical emails sent as durable follow-ups |
+| P7 | Payment-schedule amendments before dispatch, approved by a second finance user; receivables report and daily digest (only when `RECEIVABLE_DUE_DAYS` is set); dual approval for super-administrator invitations and elevations; staff access review; controlled corrections; list search, sorting and exports |
+| P8 | Production refuses a standalone MongoDB; ClamAV upload scanning with quarantine and audit (fail closed); least-privilege `pharmaApp` database role with an insert-only audit log (rehearsed on an auth-enabled server); backup manifest and restore verification into a separate database (rehearsed); connection string kept out of process arguments; health, readiness and worker endpoints; system check with alerts and an admin page; Playwright and axe at 375 and 1280 px (three accessibility defects fixed); deployment, monitoring and disaster-recovery runbooks |
+
+**Verification for the P8 commit (10 Dec 2026)**
+
+- Backend, standalone MongoDB: **651 passed, 2 skipped**. The skipped tests are transaction-path tests that
+  need a replica set.
+- Backend, replica set rs0: **616 passed, 37 skipped**. Every skip is a standalone-only path: audit
+  markers, intent fencing and marker rollback.
+- `tsc` and ESLint over the whole repository: **0 problems**. UI tests: **8 of 8**.
+- `next build`: **succeeded**.
+- Against the production build:
+  - E2E smoke test: **78 passed, 0 failed**.
+  - Playwright accessibility and layout: **72 passed** (35 pages × 2 widths, plus the 2 sign-in setups),
+    with no axe WCAG 2.1 A/AA violations.
+- Development database:
+  - Business data is byte-identical to the P5-A snapshot. SO-2026-00001 is unchanged (advance 2,550.88,
+    balance 1,093.24).
+  - The only additions are 34 audit records from test sign-ins and read-only exports.
+
+**Not verified here** (no Docker, ClamAV, MongoDB Database Tools or Atlas on this machine):
+
+- the compose stack;
+- a real clamd and a real EICAR upload;
+- `mongodump`, `mongorestore` and the two shell scripts (syntax-checked only);
+- Atlas point-in-time recovery.
+
+All of these are on the staging checklist in DEPLOYMENT.md.
+
+**Remaining roadmap items** (business or infrastructure, not code):
+
+- C3: legal entity details.
+- C4: country and product verification from official sources.
+- C6: infrastructure, meaning the Atlas, DNS, SMTP and host accounts.
+- M7: cryptographically chained audit log (optional; the log is append-only through the database role).
+- L1–L6.
 
 ## 9. Next development tasks
 
 In suggested order:
 
-1. **Put the project under git** and make an initial commit, so future progress has a history.
-2. **Add malware scanning** of uploads (for example ClamAV) before files become downloadable.
-3. **Extend the E2E smoke test** to cover detail pages and the key write workflows (RFQ → quotation
-   → order) in a staging environment.
-4. **Build and run the Docker images** (CI or target host), deploy to staging, run the E2E test
-   against the staging domain.
-5. **Business launch tasks** (not code): set `ENQUIRY_NOTIFY_EMAIL` to the sales inbox, real brand/contact details, privacy policy and terms with
-   legal advice, real catalogue data, verified country profiles, Atlas/DNS/SMTP setup.
-6. Smaller items: look into the hidden duplicate form copies on `/contact`, `/login` and admin pages (dev server), add Python dependency scanning in CI, move the test client off the deprecated
-   `httpx` path, remove the stray `bash.exe.stackdump` files. (The legacy dev order was migrated in Batch 1.)
-7. **Admin panel Batches 3–5** from `docs/ADMIN_PANEL_GAP_ANALYSIS.md`:
-   - sorting and date ranges on the remaining lists;
-   - controlled batch detail correction;
-   - controlled buyer detail correction with re-verification of legal fields (decision approved).
+1. **Staging deployment** following DEPLOYMENT.md §§1–5 and the §12 checklist. This includes:
+   - the EICAR and scanner-down tests;
+   - restore rehearsals with `mongodump` and Atlas point-in-time recovery;
+   - the database-role check;
+   - `npm run test:e2e` and `npm run test:browser` against staging.
+2. **Business decisions** (not invented in code):
+   - `RECEIVABLE_DUE_DAYS`;
+   - minimum shelf-life rules per country and product;
+   - who may override a duplicate bank-transfer reference;
+   - RPO and RTO;
+   - backup retention and a compliance policy.
+3. **Business launch tasks:**
+   - legal entity details, privacy policy and terms (with legal advice);
+   - the real catalogue and country profiles verified by compliance;
+   - `ENQUIRY_NOTIFY_EMAIL`, and the Atlas, DNS and SMTP accounts.
+4. **Development-only dependency advisories.** `npm audit` reports `cross-spawn` 7.0.6 (critical, Windows
+   command injection) and `minimatch` 11.0.9 (low). Both come in through ESLint. Run `npm audit fix`, then
+   rerun lint and the build. Production dependencies are clean (`npm audit --omit=dev`: 0).
+5. **Smaller items:**
+   - Move the Python test client off the deprecated `httpx` path.
+   - Add Python dependency scanning to CI.
+   - Remove the stray `bash.exe.stackdump` files.
+   - Drop the empty, unused `order_documents.files` collection from the dev database (only with approval).
+   - Extend the E2E test to the write workflows on staging.
 
 ---
 

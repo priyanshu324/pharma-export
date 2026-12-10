@@ -140,3 +140,30 @@ npm run test:e2e
 It only reads data (plus sign-in and sign-out), so it is safe to run against staging and against
 production after each deploy. It does not drive a real browser engine: layout and JavaScript
 behaviour are covered by manual checks (see PRODUCTION_READINESS.md).
+
+## Browser tests: accessibility and layout (P8)
+
+`e2e/a11y.spec.ts` (Playwright with `@axe-core/playwright`) opens 10 public, 16 staff and 9 buyer pages at
+**375 px** and **1280 px** (`playwright.config.ts` projects `phone-375` and `desktop-1280`) and requires, for each:
+no WCAG 2.1 A/AA violations reported by axe, no sideways scrolling of the page, a 2xx/3xx answer without a
+redirect away, and a visible main heading. `e2e/auth.setup.ts` signs in once per account through the real API
+(CSRF and two-step sign-in included) and saves the browser state in `playwright/.auth/` (git-ignored: it
+holds session cookies). Pages are only opened; nothing is submitted.
+
+```powershell
+$env:E2E_BASE_URL = "http://localhost:3000"   # plus the E2E_* account variables of the smoke test
+npm run test:browser
+```
+
+It uses the Microsoft Edge that ships with Windows (`channel: "msedge"`), so no browser download is
+needed; set `E2E_BROWSER_CHANNEL=chrome`, or empty for Playwright's own Chromium, elsewhere. Without account
+variables the staff and buyer pages are reported as skipped, never as passed.
+
+## P8 backend tests
+
+| File | Covers |
+|---|---|
+| `tests/test_production.py` | production refuses a standalone server (checked against the real topology of the run: standalone proves the refusal, the replica set proves production may start) |
+| `tests/test_malware.py` | clean upload scanned and stored; EICAR inside a PDF and as a bare file refused, quarantined once per hash, audited with the uploader; scanner down or erroring → 503 and nothing stored; production refuses `MALWARE_SCAN=off`. Uses a fake clamd that speaks the real INSTREAM protocol (ClamAV is not installed here) |
+| `tests/test_backup_verify.py` | manifest and restore verification (match, changed document, missing document, missing index, live database refused, missing database refused); the database role covers every collection the application creates, `audit_logs` is insert-only, and no application code mutates audit records |
+| `tests/test_monitoring.py` | liveness, readiness (scanner down → 503) and worker freshness; system check finds a failed follow-up and a pending audit, alerts audit viewers once, is staff-only |
