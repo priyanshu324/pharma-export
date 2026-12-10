@@ -1,0 +1,21 @@
+# HTTPS termination with automatic certificates (Let's Encrypt). DOMAIN and ACME_EMAIL come from deploy/.env.
+{
+	email {$ACME_EMAIL}
+}
+
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	# Uploads are limited by the API (10 MB per file); this is an outer ceiling for a whole request.
+	request_body {
+		max_size 70MB
+	}
+	header {
+		-Server
+		-Via
+	}
+	reverse_proxy web:3000
+}

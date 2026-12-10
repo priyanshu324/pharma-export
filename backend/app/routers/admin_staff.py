@@ -1,0 +1,361 @@
+"""Staff accounts: invitations, profiles, roles and account status.
+
+Only staff with `staff:manage` (super administrators) use these endpoints; every route checks it
+server-side. Permissions come from the role alone (backend/app/security/rbac.py); there are no
+per-user grants, so a role change is the permission change and is audited with both permission sets.
+
+Rules enforced here:
+- Invitations: the account is created with status "invited" and an unusable random password; it can
+  sign in only after the invitee accepts the single-use, time-limited link (POST /api/auth/accept-invitation)
+  and chooses their own password. Resending issues a new link and voids the old one; revoking voids it.
+- Nobody changes their own role or status, and nobody grants a role with permissions they do not hold.
+- The last active super administrator cannot be demoted or deactivated.
+- Every change is audited. If the audit record cannot be written the change is undone and the request
+  fails (503), so a staff change never happens without its audit record.
+- Refused attempts (self-change, escalation, last super administrator) are audited with outcome "denied".
+
+Responses keep the `{"user": ...}` shape the staff endpoints have always used.
+"""
+
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+
+from bson import ObjectId
+from fastapi import APIRouter, Depends, Query, Request
+from pymongo.asynchronous.database import AsyncDatabase
+
+from .. import accounts, audit, mfa, ratelimit, sessions
+from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_permission
+from ..domain import DEPARTMENTS, TokenPurpose
+from ..errors import ApiError
+from ..models import InvitationRevokeIn, NoteIn, StaffCreateIn, StaffRoleIn, StaffStatusIn, StaffUpdateIn
+from ..security.capabilities import ACTIONS, MODULE_LABELS, capabilities
+from ..security.passwords import hash_password
+from ..security.rbac import STAFF_ROLES, Permission, Role, resolve_all_role_permissions, resolve_permissions
+
+router = APIRouter(
+    prefix="/api/admin/staff",
+    tags=["admin-staff"],
+    dependencies=[Depends(csrf_protect), Depends(require_permission(Permission.ADMIN_ACCESS, Permission.STAFF_MANAGE))],
+)
+ManageStaff = Annotated[Auth, Depends(require_permission(Permission.STAFF_MANAGE))]
+
+SORTS = {"name": "full_name", "email": "email", "role": "role", "department": "department", "status": "status",
+         "created_at": "created_at", "last_login_at": "last_login_at"}
+DETAIL_FIELDS = ("full_name", "phone", "department")
+ROLE_ORDER = (Role.SUPER_ADMIN, Role.SALES_ADMIN, Role.COMPLIANCE_ADMIN, Role.INVENTORY_ADMIN, Role.FINANCE_ADMIN, Role.OPERATIONS_ADMIN)
+
+
+# ---------------------------------------------------------------- views
+
+def invitation_status(user: dict[str, Any], now: datetime | None = None) -> str | None:
+    inv = user.get("invitation")
+    if not inv:
+        return None
+    if inv["status"] == "pending" and inv["expires_at"] <= (now or datetime.now(UTC)):
+        return "expired"
+    return inv["status"]
+
+
+def staff_view(user: dict[str, Any], names: dict[ObjectId, str] | None = None) -> dict[str, Any]:
+    inv = user.get("invitation") or None
+    names = names or {}
+    return {
+        "id": str(user["_id"]),
+        "full_name": user["full_name"],
+        "email": user["email"],
+        "phone": user.get("phone"),
+        "department": user.get("department"),
+        "role": user["role"],
+        "status": user["status"],
+        "invitation_status": invitation_status(user),
+        "invitation": {
+            "invited_by": names.get(inv.get("invited_by")) if inv.get("invited_by") else None,
+            "invited_at": accounts.iso(inv["invited_at"]),
+            "expires_at": accounts.iso(inv["expires_at"]),
+            "sent_count": inv.get("sent_count", 1),
+            "last_sent_at": accounts.iso(inv.get("last_sent_at")),
+            "accepted_at": accounts.iso(inv.get("accepted_at")),
+            "revoked_at": accounts.iso(inv.get("revoked_at")),
+        } if inv else None,
+        "email_verified": user["email_verified"],
+        "mfa_enabled": mfa.enabled(user),
+        "last_login_at": accounts.iso(user.get("last_login_at")),
+        "created_at": accounts.iso(user.get("created_at")),
+        "updated_at": accounts.iso(user.get("updated_at")),
+    }
+
+
+def _permissions(perms: frozenset[Permission]) -> list[str]:
+    return sorted(p.value for p in perms)
+
+
+async def _names(db: AsyncDatabase, ids: set[Any]) -> dict[ObjectId, str]:
+    ids = {i for i in ids if i is not None}
+    return {u["_id"]: u["full_name"] async for u in db.users.find({"_id": {"$in": list(ids)}}, {"full_name": 1})} if ids else {}
+
+
+async def _staff_or_404(db: AsyncDatabase, user_id: str) -> dict[str, Any]:
+    user = await db.users.find_one({"_id": accounts.parse_id(user_id)})
+    if user is None or user["role"] not in STAFF_ROLES:
+        raise ApiError(404, "not_found", "Staff member not found.")
+    return user
+
+
+# ---------------------------------------------------------------- guards
+
+async def _deny(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any] | None, attempted: str, status: int,
+                code: str, message: str) -> None:
+    await audit.record(db, attempted, request=request, actor=auth.user, target_type="user" if user else None,
+                       target_id=user["_id"] if user else None, outcome="denied", refused=code)
+    raise ApiError(status, code, message)
+
+
+async def _guard_privileged_change(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], attempted: str, *,
+                                   new_role: str | None = None, disabling: bool = False) -> None:
+    if user["_id"] == auth.user["_id"]:
+        await _deny(db, request, auth, user, attempted, 409, "self_change", "You cannot change your own role or status.")
+    if not await resolve_permissions(db, user["role"]) <= auth.permissions:
+        await _deny(db, request, auth, user, attempted, 403, "forbidden", "You cannot manage an account with more permissions than you have.")
+    if new_role is not None and not await resolve_permissions(db, new_role) <= auth.permissions:
+        await _deny(db, request, auth, user, attempted, 403, "escalation", "You cannot grant permissions you do not have.")
+    leaves_super = user["role"] == Role.SUPER_ADMIN and user["status"] == "active" and (
+        disabling or (new_role is not None and new_role != Role.SUPER_ADMIN))
+    if leaves_super:
+        others = await db.users.count_documents({"role": Role.SUPER_ADMIN.value, "status": "active", "_id": {"$ne": user["_id"]}})
+        if others == 0:
+            await _deny(db, request, auth, user, attempted, 409, "last_super_admin",
+                        "This is the last active super administrator. Make another account a super administrator first.")
+
+
+# ---------------------------------------------------------------- audited change with undo
+
+async def _apply(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], set_fields: dict[str, Any], action: str, *,
+                 before: dict[str, Any], after: dict[str, Any], reason: str | None = None, revoke_sessions: bool = False,
+                 **metadata: Any) -> dict[str, Any]:
+    """Change the account only if it is unchanged since it was read, audit it, and undo it if the audit write fails."""
+    now = datetime.now(UTC)
+    result = await db.users.update_one({"_id": user["_id"], "updated_at": user["updated_at"]}, {"$set": {**set_fields, "updated_at": now}})
+    if result.matched_count == 0:
+        raise ApiError(409, "stale_version", "This staff account was changed by someone else. Reload and try again.")
+    try:
+        await audit.record(db, action, request=request, actor=auth.user, target_type="user", target_id=user["_id"],
+                           before=before, after=after, reason=reason, **metadata)
+    except audit.AuditWriteError:
+        undo = {key: user.get(key) for key in set_fields}
+        await db.users.update_one({"_id": user["_id"], "updated_at": now}, {"$set": {**undo, "updated_at": user["updated_at"]}})
+        raise
+    if revoke_sessions:
+        await sessions.revoke_all(db, [user["_id"]])  # new privileges apply from the next sign-in
+    return await db.users.find_one({"_id": user["_id"]})
+
+
+async def _change_role(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], role: str, reason: str | None) -> dict[str, Any]:
+    if role == user["role"]:
+        raise ApiError(422, "validation_error", "The staff member already has this role.", fields={"role": "Choose a different role."})
+    await _guard_privileged_change(db, request, auth, user, "staff.role_changed", new_role=role)
+    before_perms = await resolve_permissions(db, user["role"])
+    after_perms = await resolve_permissions(db, role)
+    return await _apply(db, request, auth, user, {"role": role}, "staff.role_changed",
+                        before={"role": user["role"], "permissions": _permissions(before_perms)},
+                        after={"role": role, "permissions": _permissions(after_perms)}, reason=reason, revoke_sessions=True)
+
+
+async def _change_status(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], status: str, reason: str | None) -> dict[str, Any]:
+    if user["status"] == "invited":
+        raise ApiError(409, "invitation_pending", "This person has not accepted the invitation yet. Resend or revoke the invitation instead.")
+    if status == user["status"]:
+        raise ApiError(422, "validation_error", f"The account is already {status}.", fields={"status": "Choose a different status."})
+    action = "auth.account_deactivated" if status == "disabled" else "auth.account_activated"
+    await _guard_privileged_change(db, request, auth, user, action, disabling=status == "disabled")
+    return await _apply(db, request, auth, user, {"status": status}, action, before={"status": user["status"]},
+                        after={"status": status}, reason=reason, revoke_sessions=status == "disabled", via="administrator")
+
+
+# ---------------------------------------------------------------- list, detail, roles
+
+@router.get("")
+async def list_staff(
+    db: DbDep, auth: ManageStaff,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    role: Annotated[str | None, Query(max_length=40)] = None,
+    department: Annotated[str | None, Query(max_length=40)] = None,
+    status: Annotated[str | None, Query(pattern=r"^(active|disabled|invited)$")] = None,
+    invitation: Annotated[str | None, Query(pattern=r"^(pending|expired|accepted|revoked)$")] = None,
+    sort: Annotated[str, Query(pattern=r"^(name|email|role|department|status|created_at|last_login_at)$")] = "name",
+    order: Annotated[str, Query(pattern=r"^(asc|desc)$")] = "asc",
+    page: Annotated[int, Query(ge=1, le=1000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> dict:
+    if role and role not in STAFF_ROLES:
+        raise ApiError(422, "validation_error", "Unknown role.")
+    if department and department not in DEPARTMENTS:
+        raise ApiError(422, "validation_error", "Unknown department.")
+    now = datetime.now(UTC)
+    base: dict[str, Any] = {"role": role} if role else {"role": {"$in": sorted(STAFF_ROLES)}}
+    if department:
+        base["department"] = department
+    if q and q.strip():
+        pattern = {"$regex": re.escape(q.strip()), "$options": "i"}
+        base["$or"] = [{"full_name": pattern}, {"email": pattern}, {"phone": pattern}]
+    if invitation == "pending":
+        base |= {"invitation.status": "pending", "invitation.expires_at": {"$gt": now}}
+    elif invitation == "expired":
+        base |= {"invitation.status": "pending", "invitation.expires_at": {"$lte": now}}
+    elif invitation:
+        base["invitation.status"] = invitation
+    query = {**base, **({"status": status} if status else {})}
+    counts = {"active": 0, "disabled": 0, "invited": 0}
+    async for row in await db.users.aggregate([{"$match": base}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}]):
+        counts[row["_id"]] = row["n"]
+    total = await db.users.count_documents(query)
+    direction = 1 if order == "asc" else -1
+    cursor = db.users.find(query).sort([(SORTS[sort], direction), ("_id", 1)]).skip((page - 1) * page_size).limit(page_size)
+    rows = [u async for u in cursor]
+    return {"items": [staff_view(u) for u in rows], "total": total, "page": page, "page_size": page_size, "status_counts": counts}
+
+
+@router.get("/roles")
+async def roles(db: DbDep, auth: ManageStaff) -> dict:
+    """The role and permission matrix (read from rbac.py + saved policies) and the departments, for forms and the profile page."""
+    resolved = await resolve_all_role_permissions(db)
+    return {"roles": [{"role": r.value, "permissions": _permissions(resolved[r]), "grantable": resolved[r] <= auth.permissions,
+                       "capabilities": capabilities(resolved[r])} for r in ROLE_ORDER],
+            "modules": [{"key": k, "label": v} for k, v in MODULE_LABELS.items()], "actions": list(ACTIONS),
+            "departments": list(DEPARTMENTS)}
+
+
+@router.get("/{user_id}")
+async def get_staff(user_id: str, db: DbDep, auth: ManageStaff) -> dict:
+    user = await _staff_or_404(db, user_id)
+    events = [e async for e in db.audit_logs.find({"$or": [{"actor.id": user["_id"]}, {"target.type": "user", "target.id": user["_id"]}]})
+              .sort("created_at", -1).limit(50)]
+    names = await _names(db, {(user.get("invitation") or {}).get("invited_by")} | {(e.get("actor") or {}).get("id") for e in events})
+    activity = [{"id": str(e["_id"]), "action": e["action"], "module": e.get("module") or audit.module_of(e["action"]),
+                 "outcome": audit.outcome_of(e), "actor": names.get((e.get("actor") or {}).get("id")) or (e.get("actor") or {}).get("name"),
+                 "by_this_user": (e.get("actor") or {}).get("id") == user["_id"], "created_at": accounts.iso(e["created_at"])} for e in events]
+    user_perms = await resolve_permissions(db, user["role"])
+    return {"user": {**staff_view(user, names), "permissions": _permissions(user_perms), "is_self": user["_id"] == auth.user["_id"]},
+            "activity": activity}
+
+
+# ---------------------------------------------------------------- invite
+
+@router.post("", status_code=201)
+async def invite_staff(body: StaffCreateIn, request: Request, db: DbDep, settings: SettingsDep, auth: ManageStaff) -> dict:
+    await ratelimit.enforce(db, "staff-invite", str(auth.user["_id"]), limit=30, window_seconds=3600)
+    if await db.users.find_one({"email": body.email}, {"_id": 1}):
+        raise ApiError(409, "email_taken", "An account with this email address already exists.")
+    role_perms = await resolve_permissions(db, body.role)
+    if not role_perms <= auth.permissions:
+        await _deny(db, request, auth, None, "staff.invited", 403, "escalation", "You cannot grant permissions you do not have.")
+    now = datetime.now(UTC)
+    user = {
+        "email": body.email,
+        # Unusable random password, never shown or sent: the invitee chooses their own when accepting.
+        "password_hash": hash_password(secrets.token_urlsafe(32)),
+        "full_name": body.full_name,
+        "phone": body.phone,
+        "department": body.department,
+        "role": body.role,
+        "status": "invited",
+        "email_verified": False,
+        "email_verified_at": None,
+        "organization_id": None,
+        "last_login_at": None,
+        "password_changed_at": None,
+        "created_by": auth.user["_id"],
+        "invitation": {"status": "pending", "invited_by": auth.user["_id"], "invited_at": now,
+                       "expires_at": now + timedelta(hours=settings.staff_invite_hours), "sent_count": 1, "last_sent_at": now,
+                       "accepted_at": None, "revoked_at": None, "revoked_by": None},
+        "created_at": now,
+        "updated_at": now,
+    }
+    user["_id"] = (await db.users.insert_one(user)).inserted_id
+    try:
+        await audit.record(db, "staff.invited", request=request, actor=auth.user, target_type="user", target_id=user["_id"],
+                           after={"role": body.role, "department": body.department, "permissions": _permissions(role_perms)})
+    except audit.AuditWriteError:
+        await db.users.delete_one({"_id": user["_id"], "status": "invited"})
+        raise
+    await accounts.send_staff_invitation(db, settings, user)
+    return {"user": staff_view(user, {auth.user["_id"]: auth.user["full_name"]})}
+
+
+@router.post("/{user_id}/invitation/resend")
+async def resend_invitation(user_id: str, request: Request, db: DbDep, settings: SettingsDep, auth: ManageStaff) -> dict:
+    user = await _staff_or_404(db, user_id)
+    if user["status"] != "invited" or not user.get("invitation") or user["invitation"]["status"] == "accepted":
+        raise ApiError(409, "no_open_invitation", "This person has already accepted their invitation.")
+    if not await resolve_permissions(db, user["role"]) <= auth.permissions:
+        await _deny(db, request, auth, user, "staff.invitation_resent", 403, "forbidden", "You cannot manage this account.")
+    await ratelimit.enforce(db, "staff-invite-resend", str(user["_id"]), limit=5, window_seconds=3600)
+    now = datetime.now(UTC)
+    inv = user["invitation"]
+    new_inv = {**inv, "status": "pending", "expires_at": now + timedelta(hours=settings.staff_invite_hours),
+               "sent_count": inv.get("sent_count", 1) + 1, "last_sent_at": now, "revoked_at": None, "revoked_by": None}
+    updated = await _apply(db, request, auth, user, {"invitation": new_inv}, "staff.invitation_resent",
+                           before={"invitation": invitation_status(user, now)}, after={"invitation": "pending"})
+    await accounts.send_staff_invitation(db, settings, updated)  # a new link; the previous one stops working
+    return {"user": staff_view(updated)}
+
+
+@router.post("/{user_id}/invitation/revoke")
+async def revoke_invitation(user_id: str, body: InvitationRevokeIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    user = await _staff_or_404(db, user_id)
+    if user["status"] != "invited" or not user.get("invitation") or user["invitation"]["status"] != "pending":
+        raise ApiError(409, "no_open_invitation", "There is no open invitation to revoke.")
+    if not await resolve_permissions(db, user["role"]) <= auth.permissions:
+        await _deny(db, request, auth, user, "staff.invitation_revoked", 403, "forbidden", "You cannot manage this account.")
+    now = datetime.now(UTC)
+    new_inv = {**user["invitation"], "status": "revoked", "revoked_at": now, "revoked_by": auth.user["_id"]}
+    updated = await _apply(db, request, auth, user, {"invitation": new_inv}, "staff.invitation_revoked",
+                           before={"invitation": invitation_status(user, now)}, after={"invitation": "revoked"}, reason=body.reason)
+    await db.auth_tokens.delete_many({"user_id": user["_id"], "purpose": TokenPurpose.STAFF_INVITE.value, "used_at": None})
+    return {"user": staff_view(updated)}
+
+
+# ---------------------------------------------------------------- profile, role, status
+
+@router.patch("/{user_id}")
+async def update_staff(user_id: str, body: StaffUpdateIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    user = await _staff_or_404(db, user_id)
+    given = body.model_fields_set
+    changes = {k: getattr(body, k) for k in DETAIL_FIELDS
+               if k in given and not (k == "full_name" and getattr(body, k) is None) and getattr(body, k) != user.get(k)}
+    if changes:
+        if user["_id"] != auth.user["_id"] and not await resolve_permissions(db, user["role"]) <= auth.permissions:
+            await _deny(db, request, auth, user, "staff.updated", 403, "forbidden", "You cannot manage this account.")
+        user = await _apply(db, request, auth, user, changes, "staff.updated",
+                            before={k: user.get(k) for k in changes}, after=changes)
+    if body.role is not None and body.role != user["role"]:
+        user = await _change_role(db, request, auth, user, body.role, None)
+    if body.status is not None and body.status != user["status"]:
+        user = await _change_status(db, request, auth, user, body.status, None)
+    return {"user": staff_view(user)}
+
+
+@router.post("/{user_id}/role")
+async def change_role(user_id: str, body: StaffRoleIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    user = await _change_role(db, request, auth, await _staff_or_404(db, user_id), body.role, body.reason)
+    return {"user": staff_view(user)}
+
+
+@router.post("/{user_id}/status")
+async def change_status(user_id: str, body: StaffStatusIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    user = await _change_status(db, request, auth, await _staff_or_404(db, user_id), body.status, body.reason)
+    return {"user": staff_view(user)}
+
+
+@router.post("/{user_id}/mfa/reset")
+async def reset_staff_mfa(user_id: str, body: NoteIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    """For a staff member who lost their phone and recovery codes. They set it up again at their next sign-in."""
+    user = await _staff_or_404(db, user_id)
+    if user["_id"] == auth.user["_id"]:
+        raise ApiError(409, "self_change", "Another super administrator has to reset your two-step sign-in.")
+    await mfa.disable(db, user["_id"])
+    await sessions.revoke_all(db, [user["_id"]])
+    await audit.record(db, "staff.mfa_reset", request=request, actor=auth.user, target_type="user", target_id=user["_id"], reason=body.note)
+    return {"user": staff_view(await db.users.find_one({"_id": user["_id"]}))}

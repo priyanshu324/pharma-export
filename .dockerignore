@@ -1,0 +1,13 @@
+# Website image context: never send secrets, the API, design sources or local build output.
+.env*
+!.env.example
+backend/
+raw/
+deploy/
+node_modules/
+.next/
+.git/
+.claude/
+coverage/
+*.stackdump
+*.tsbuildinfo

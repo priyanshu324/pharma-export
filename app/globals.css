@@ -1,0 +1,134 @@
+/*
+ * Scan only real source folders for class names. Automatic detection scans
+ * every file in the project root, including stray files such as shell crash
+ * dumps, which crashed Turbopack when one was locked by another process.
+ */
+@import "tailwindcss" source(none);
+@source "../app";
+@source "../components";
+@source "../lib";
+
+/*
+ * Design tokens — Phase 1 public website.
+ * Palette follows the design reference pack. Teal is split into a decorative
+ * accent (#0E9AA7) and a darker interactive shade (#0B7F8A) so white button
+ * text and teal body text meet WCAG AA contrast.
+ */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --color-brand-950: #061f4d;
+  --color-brand-900: #082c6b;
+  --color-brand-800: #0b3d91; /* Primary */
+  --color-brand-700: #1650b0;
+  --color-brand-100: #dbe8fb;
+  --color-brand-50: #eef4fd;
+
+  --color-accent-700: #096b75; /* hover */
+  --color-accent-600: #0b7f8a; /* interactive teal (AA on white) */
+  --color-accent-500: #0e9aa7; /* decorative accent */
+  --color-accent-300: #7fd3da;
+  --color-accent-100: #d5f1f3;
+
+  --color-mist: #e6f4f9; /* Light background */
+  --color-surface: #f7fbfd; /* Off-white surface */
+  --color-ink: #1f2937; /* Dark text */
+  --color-muted: #64748b; /* Secondary text */
+  --color-line: #dde8f0; /* Restrained borders */
+
+  --shadow-card: 0 1px 2px rgb(11 61 145 / 0.04), 0 8px 24px -12px rgb(11 61 145 / 0.12);
+  --shadow-card-hover: 0 2px 4px rgb(11 61 145 / 0.05), 0 18px 40px -16px rgb(11 61 145 / 0.22);
+  --shadow-float: 0 12px 32px -10px rgb(6 31 77 / 0.25);
+}
+
+:root {
+  /* Single source of truth for the sticky header height (border included). */
+  --header-height: 4.5rem;
+}
+
+html {
+  /*
+   * One offset mechanism for every in-page target: anchors land flush below
+   * the sticky header, and keyboard focus never scrolls content under it.
+   */
+  scroll-padding-top: var(--header-height);
+  /* Locking scroll for the mobile menu must not change the layout width. */
+  scrollbar-gutter: stable;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+body {
+  background: #ffffff;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--color-accent-100);
+  color: var(--color-brand-900);
+}
+
+/* Consistent, visible keyboard focus across all interactive elements. */
+:where(a, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent-500);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/*
+ * Hero sizing for desktop/laptop (applied through `lg:` utilities in Hero.tsx).
+ * Laptop screen heights vary far more than widths (e.g. 1522×632 vs 1920×1080),
+ * so the hero derives its spacing, heading size and image width from the
+ * height left under the sticky header instead of from width alone.
+ * `svh` excludes collapsible browser UI; `vh` is the fallback.
+ */
+.hero-shell {
+  --hero-vh: calc(100vh - var(--header-height));
+  --hero-pad: clamp(1.5rem, calc(var(--hero-vh) * 0.07), 5rem);
+  --hero-gap: clamp(1rem, calc(var(--hero-vh) * 0.035), 1.5rem);
+  --hero-gap-lg: clamp(1.25rem, calc(var(--hero-vh) * 0.05), 2.5rem);
+  --hero-title: clamp(2.25rem, min(3.7vw, calc(var(--hero-vh) * 0.08)), 3.375rem);
+  /* Composition width (image + 2.5rem card overhang) that keeps image + 3.75rem of
+     card overhang inside the space left after vertical padding. */
+  --hero-media-w: clamp(
+    20rem,
+    calc((var(--hero-vh) - 2 * var(--hero-pad) - 3.75rem) * 1.2 + 2.5rem),
+    38.5rem
+  );
+}
+
+@supports (height: 100svh) {
+  .hero-shell {
+    --hero-vh: calc(100svh - var(--header-height));
+  }
+}
+
+/* Faint dotted "global network" texture used behind the hero. */
+@utility bg-dot-grid {
+  background-image: radial-gradient(rgb(11 61 145 / 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Printing a quotation prints only the quotation document (site chrome, panels and buttons are hidden). */
+@media print {
+  body:has(.quotation-document) * {
+    visibility: hidden;
+  }
+  body:has(.quotation-document) .quotation-document,
+  body:has(.quotation-document) .quotation-document * {
+    visibility: visible;
+  }
+  body:has(.quotation-document) .quotation-document {
+    position: absolute;
+    inset: 0 0 auto 0;
+  }
+}

@@ -1,0 +1,238 @@
+{
+  "_notice": "DEMONSTRATION DATA exported from lib/products.ts. Not real availability, manufacturers or approvals.",
+  "products": [
+    {
+      "slug": "paracetamol-tablets-500-mg",
+      "name": "Paracetamol Tablets",
+      "generic_name": "Paracetamol",
+      "strength": "500 mg",
+      "dosage_form": "Tablet",
+      "therapeutic_category": "Analgesics & antipyretics",
+      "category": "general",
+      "description": "Oral tablet formulation of paracetamol, a widely used analgesic and antipyretic medicine.",
+      "packaging": "Alu-PVC blister strips of 10 tablets; 10 strips per printed carton.",
+      "storage": "Store below 30°C. Protect from moisture.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "ibuprofen-oral-suspension-100-mg-5-ml",
+      "name": "Ibuprofen Oral Suspension",
+      "generic_name": "Ibuprofen",
+      "strength": "100 mg / 5 mL",
+      "dosage_form": "Oral liquid",
+      "therapeutic_category": "Analgesics & antipyretics",
+      "category": "general",
+      "description": "Oral suspension of ibuprofen, a non-steroidal anti-inflammatory medicine, presented for measured oral dosing.",
+      "packaging": "100 mL amber PET bottle with child-resistant cap and measuring cup, in a carton.",
+      "storage": "Store below 30°C. Do not freeze.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "stability"
+      ]
+    },
+    {
+      "slug": "amoxicillin-capsules-500-mg",
+      "name": "Amoxicillin Capsules",
+      "generic_name": "Amoxicillin (as trihydrate)",
+      "strength": "500 mg",
+      "dosage_form": "Capsule",
+      "therapeutic_category": "Anti-infectives",
+      "category": "general",
+      "description": "Hard gelatin capsule formulation of amoxicillin, a broad-spectrum penicillin antibiotic.",
+      "packaging": "Alu-PVC blister strips of 10 capsules; 10 strips per printed carton.",
+      "storage": "Store below 25°C in a dry place.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "azithromycin-tablets-500-mg",
+      "name": "Azithromycin Tablets",
+      "generic_name": "Azithromycin (as dihydrate)",
+      "strength": "500 mg",
+      "dosage_form": "Tablet",
+      "therapeutic_category": "Anti-infectives",
+      "category": "general",
+      "description": "Film-coated tablet formulation of azithromycin, a macrolide antibiotic.",
+      "packaging": "Alu-Alu blister strips of 3 tablets; 1 strip per printed carton.",
+      "storage": "Store below 30°C.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "metformin-hydrochloride-tablets-500-mg",
+      "name": "Metformin Hydrochloride Tablets",
+      "generic_name": "Metformin hydrochloride",
+      "strength": "500 mg",
+      "dosage_form": "Tablet",
+      "therapeutic_category": "Antidiabetics",
+      "category": "general",
+      "description": "Oral tablet formulation of metformin hydrochloride, a biguanide used in type 2 diabetes management.",
+      "packaging": "Alu-PVC blister strips of 10 tablets; 10 strips per printed carton.",
+      "storage": "Store below 30°C. Protect from moisture.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "amlodipine-tablets-5-mg",
+      "name": "Amlodipine Tablets",
+      "generic_name": "Amlodipine (as besilate)",
+      "strength": "5 mg",
+      "dosage_form": "Tablet",
+      "therapeutic_category": "Cardiovascular",
+      "category": "general",
+      "description": "Oral tablet formulation of amlodipine, a calcium channel blocker.",
+      "packaging": "Alu-PVC blister strips of 10 tablets; 3 strips per printed carton.",
+      "storage": "Store below 30°C. Protect from light.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier"
+      ]
+    },
+    {
+      "slug": "omeprazole-gastro-resistant-capsules-20-mg",
+      "name": "Omeprazole Gastro-resistant Capsules",
+      "generic_name": "Omeprazole",
+      "strength": "20 mg",
+      "dosage_form": "Capsule",
+      "therapeutic_category": "Gastrointestinal",
+      "category": "general",
+      "description": "Capsules containing enteric-coated omeprazole pellets, a proton pump inhibitor.",
+      "packaging": "Alu-Alu blister strips of 10 capsules; 10 strips per printed carton.",
+      "storage": "Store below 25°C. Protect from moisture.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "cetirizine-hydrochloride-tablets-10-mg",
+      "name": "Cetirizine Hydrochloride Tablets",
+      "generic_name": "Cetirizine hydrochloride",
+      "strength": "10 mg",
+      "dosage_form": "Tablet",
+      "therapeutic_category": "Respiratory & allergy",
+      "category": "general",
+      "description": "Film-coated tablet formulation of cetirizine, a second-generation antihistamine.",
+      "packaging": "Alu-PVC blister strips of 10 tablets; 10 strips per printed carton.",
+      "storage": "Store below 30°C.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp"
+      ]
+    },
+    {
+      "slug": "oral-rehydration-salts",
+      "name": "Oral Rehydration Salts",
+      "generic_name": "Sodium chloride, potassium chloride, sodium citrate, glucose",
+      "strength": "Reduced-osmolarity formula (sachet for 1 L)",
+      "dosage_form": "Oral powder",
+      "therapeutic_category": "Gastrointestinal",
+      "category": "general",
+      "description": "Powder for oral solution used to prepare rehydration fluid.",
+      "packaging": "Laminated sachets; 50 sachets per printed carton.",
+      "storage": "Store below 30°C in a dry place.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "stability"
+      ]
+    },
+    {
+      "slug": "ceftriaxone-for-injection-1-g",
+      "name": "Ceftriaxone for Injection",
+      "generic_name": "Ceftriaxone (as sodium)",
+      "strength": "1 g per vial",
+      "dosage_form": "Injection",
+      "therapeutic_category": "Anti-infectives",
+      "category": "specialized",
+      "description": "Sterile powder for solution for injection containing ceftriaxone, a third-generation cephalosporin antibiotic.",
+      "packaging": "Glass vial with rubber stopper and flip-off seal; supplied with or without diluent.",
+      "storage": "Store below 25°C. Protect from light.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    },
+    {
+      "slug": "ondansetron-injection-2-mg-ml",
+      "name": "Ondansetron Injection",
+      "generic_name": "Ondansetron (as hydrochloride)",
+      "strength": "2 mg/mL (2 mL ampoule)",
+      "dosage_form": "Injection",
+      "therapeutic_category": "Gastrointestinal",
+      "category": "specialized",
+      "description": "Sterile solution for injection containing ondansetron, a 5-HT3 receptor antagonist antiemetic.",
+      "packaging": "Clear glass ampoules in PVC trays; 5 ampoules per printed carton.",
+      "storage": "Store below 30°C. Protect from light.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier"
+      ]
+    },
+    {
+      "slug": "enoxaparin-sodium-injection-40-mg",
+      "name": "Enoxaparin Sodium Injection",
+      "generic_name": "Enoxaparin sodium",
+      "strength": "40 mg / 0.4 mL (prefilled syringe)",
+      "dosage_form": "Injection",
+      "therapeutic_category": "Cardiovascular",
+      "category": "specialized",
+      "description": "Low-molecular-weight heparin solution for injection, presented in a single-dose prefilled syringe.",
+      "packaging": "Prefilled glass syringes in blister trays; 2 syringes per printed carton.",
+      "storage": "Store below 25°C. Do not freeze.",
+      "documentation": [
+        "coa",
+        "specification",
+        "gmp",
+        "copp",
+        "dossier",
+        "stability"
+      ]
+    }
+  ]
+}
