@@ -420,6 +420,47 @@ class PaymentPlanIn(Strict):
                 "advance_description": self.advance_description, "balance_description": self.balance_description}
 
 
+class BatchCorrectionIn(Strict):
+    """P7: corrected batch details (only the fields given change), with the reason. Quantities are never corrected here."""
+    batch_number: Annotated[str | None, AfterValidator(lambda v: v.strip().upper() if v else v)] = Field(
+        default=None, min_length=3, max_length=40, pattern=r"^[A-Za-z0-9][A-Za-z0-9\-/]{2,39}$")
+    manufacturing_date: date | None = None
+    expiry_date: date | None = None
+    reason: str = Field(min_length=10, max_length=1000)
+
+
+class BuyerCorrectionIn(Strict):
+    """P7: staff correction of a buyer company's details. Only the fields given change. Legal name, registration number or
+    importer licence are material: an approved company goes back to verification."""
+    legal_name: str | None = Field(default=None, min_length=2, max_length=200)
+    address: AddressIn | None = None
+    registration_number: str | None = Field(default=None, min_length=2, max_length=64)
+    tax_id: Annotated[str | None, AfterValidator(_blank_to_none)] = Field(default=None, max_length=64)
+    importer_licence_number: Annotated[str | None, AfterValidator(_blank_to_none)] = Field(default=None, max_length=64)
+    importer_licence_authority: Annotated[str | None, AfterValidator(_blank_to_none)] = Field(default=None, max_length=120)
+    importer_licence_expiry: date | None = None
+    # Empty (null) fields are left unchanged; removing a tax ID or importer licence must be asked for explicitly.
+    clear: list[Literal["tax_id", "importer_licence"]] = Field(default_factory=list, max_length=2)
+    reason: str = Field(min_length=10, max_length=1000)
+
+
+class DecisionNoteIn(Strict):
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=5, max_length=1000)
+
+
+class ScheduleAmendmentIn(Strict):
+    """P7: a proposed change of an order's payment schedule (approved by another finance user)."""
+    plan: PaymentPlanIn
+    reason: str = Field(min_length=10, max_length=1000)
+    buyer_agreement: str = Field(min_length=3, max_length=200)  # reference of the buyer's written agreement (email, signed letter)
+
+
+class ScheduleAmendmentDecisionIn(Strict):
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=5, max_length=1000)
+
+
 class QuotationContentIn(Strict):
     version: int = Field(ge=1)
     currency: Literal[tuple(money.CURRENCIES)]  # type: ignore[valid-type]

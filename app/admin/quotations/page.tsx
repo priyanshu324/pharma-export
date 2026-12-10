@@ -9,6 +9,9 @@ import { PageSkeleton } from "@/components/layout/PageSkeleton";
 import { Container } from "@/components/ui/Container";
 import { authRoutes } from "@/lib/auth/options";
 import { backendGet, requireUser } from "@/lib/auth/server";
+import { quotationSearch, readRefine, refineEntries } from "@/lib/ops/search";
+import { ExportLink, exportHref } from "@/components/admin/Manage";
+import { ListRefine } from "@/components/ops/ListRefine";
 import { formatDate, formatDateTime } from "@/lib/portal/labels";
 import { adminTabs } from "@/lib/portal/server";
 import { quotationStatusLabels, quotationTones } from "@/lib/rfq/labels";
@@ -33,16 +36,19 @@ async function AdminQuotations({ searchParams }: { searchParams: PageProps<"/adm
   const pick = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
   const status = (statuses as string[]).includes(pick(params.status)) ? (pick(params.status) as QuotationStatus) : "";
   const q = pick(params.q).slice(0, 100);
+  const refine = readRefine(params, quotationSearch);
+  const extra = refineEntries(refine);
   const page = Math.max(1, Math.min(1000, Number.parseInt(pick(params.page), 10) || 1));
   const query = new URLSearchParams({ page: String(page), page_size: "20" });
   if (status) query.set("status", status);
   if (q.trim()) query.set("q", q.trim());
+  for (const [k, v] of Object.entries(extra)) query.set(k, v);
   const data = await backendGet<AdminQuotationList>(`/api/admin/quotations?${query}`);
   if (!data) return null;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   const all = Object.values(data.status_counts).reduce((a, b) => a + (b ?? 0), 0);
   const href = (over: Record<string, string>) => {
-    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}), ...over });
+    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}), ...extra, ...over });
     for (const [k, v] of [...next.entries()]) if (!v) next.delete(k);
     return next.toString() ? `${authRoutes.adminQuotations}?${next}` : authRoutes.adminQuotations;
   };
@@ -55,6 +61,12 @@ async function AdminQuotations({ searchParams }: { searchParams: PageProps<"/adm
     <>
       <PortalHeader me={me} eyebrow="Admin" title="Quotations" tabs={adminTabs(me, "quotations")} />
       <Container className="py-10 sm:py-14">
+        <div className="mb-4 flex justify-end">
+          <ExportLink me={me} module="quotations" href={exportHref("/api/admin/exports/quotations", { status, q, ...extra })} />
+        </div>
+        <div className="mb-5">
+          <ListRefine action={authRoutes.adminQuotations} spec={quotationSearch} refine={refine} keep={{ status, q }} />
+        </div>
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <nav aria-label="Filter by status" className="-mx-1 overflow-x-auto px-1 pb-1">
             <ul className="flex gap-1.5">
@@ -74,6 +86,7 @@ async function AdminQuotations({ searchParams }: { searchParams: PageProps<"/adm
           </nav>
           <form role="search" action={authRoutes.adminQuotations} className="flex w-full gap-2 xl:w-80">
             {status ? <input type="hidden" name="status" value={status} /> : null}
+            {Object.entries(extra).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
             <label htmlFor="quote-search" className="sr-only">Search by reference or buyer</label>
             <input
               id="quote-search"

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .. import (accounts, audit, audited, bank_refs, refunds, compliance, dispatch, documents, followups, inventory, money, orders,
+from .. import (accounts, audit, audited, bank_refs, listing, receivables, refunds, schedule_amendments, compliance, dispatch, documents, followups, inventory, money, orders,
                payment_locks,
                payment_terms, registry)
 from ..config import Settings
@@ -29,7 +29,7 @@ from ..domain import (
     ShipmentStatus,
 )
 from ..errors import ApiError
-from ..models import (InventoryConfirmIn, OrderCreateIn, OrderReviewIn, PaymentIn, PaymentVerifyIn, ReasonIn, RefundDecisionIn, RefundIn,
+from ..models import (OptionalNoteIn, ScheduleAmendmentDecisionIn, ScheduleAmendmentIn, InventoryConfirmIn, OrderCreateIn, OrderReviewIn, PaymentIn, PaymentVerifyIn, ReasonIn, RefundDecisionIn, RefundIn,
                       RefundPaidIn, ShipmentCreateIn, ShipmentStatusIn, ShipmentUpdateIn)
 from ..rfqs import next_reference, staff_with
 from ..security.rbac import Permission
@@ -55,6 +55,7 @@ VerifyPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_VERIFY)
 VoidPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_VOID)
 RefundPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_REFUND)
 ViewShipments = _perm(Permission.SHIPMENTS_VIEW)
+AmendSchedules = _perm(Permission.ORDERS_VIEW, Permission.ORDERS_REVIEW_FINANCE)
 ManageShipments = _perm(Permission.SHIPMENTS_VIEW, Permission.SHIPMENTS_MANAGE)
 
 
@@ -144,11 +145,22 @@ def _destination(o: dict[str, Any]) -> str | None:
     return legacy.get("country") if isinstance(legacy, dict) else legacy if isinstance(legacy, str) else None
 
 
+OrderSort = Literal["updated", "created", "oldest"]
+OrderDateField = Literal["created", "updated"]
+_ORDER_SORTS = {"updated": listing.sort_spec("updated_at", -1), "created": listing.sort_spec("created_at", -1),
+                "oldest": listing.sort_spec("created_at", 1)}
+_ORDER_DATES = {"created": "created_at", "updated": "updated_at"}
+
+
 @router.get("/orders")
 async def list_orders(
     db: DbDep, auth: ViewOrders,
     status: Annotated[OrderStatus | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    date_field: Annotated[OrderDateField, Query()] = "created",
+    date_from: Annotated[date | None, Query(alias="from")] = None,
+    date_to: Annotated[date | None, Query(alias="to")] = None,
+    sort: Annotated[OrderSort, Query()] = "updated",
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -156,8 +168,9 @@ async def list_orders(
     if q and q.strip():
         pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
         query["$or"] = [{"reference": pattern}, {"buyer.legal_name": pattern}, {"quotation_reference": pattern}]
+    query.update(listing.day_span(_ORDER_DATES[date_field], date_from, date_to))
     total = await db.orders.count_documents(query)
-    rows = [o async for o in db.orders.find(query).sort([("updated_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size)]
+    rows = [o async for o in db.orders.find(query).sort(_ORDER_SORTS[sort]).skip((page - 1) * page_size).limit(page_size)]
     counts = {c["_id"]: c["n"] async for c in await db.orders.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     items = []
     for o in rows:
@@ -314,6 +327,87 @@ async def allocate_order(order_id: str, body: InventoryConfirmIn, request: Reque
     o = await orders.allocate(db, o, requested, body.note, auth.user, make_event=make_event, follow_ups=await _after_step(db, o, "inventory"))
     await followups.run_due(db, settings, source_id=o["_id"])
     return {"order": await _order_detail(db, o, auth)}
+
+
+# ---------------------------------------------------------------- P7: receivables (balance after delivery)
+
+@router.get("/receivables")
+async def list_receivables(db: DbDep, settings: SettingsDep, auth: ViewPayments,
+                           status: Annotated[Literal["outstanding", "partial", "paid", "overdue"] | None, Query()] = None,
+                           q: Annotated[str | None, Query(max_length=100)] = None,
+                           format: Annotated[Literal["csv"] | None, Query()] = None) -> Any:
+    data = await receivables.report(db, due_days=settings.receivable_due_days, status=status, q=q)
+    if format == "csv":
+        import csv
+        import io
+
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["Order", "Buyer", "Currency", "Total", "Balance", "Verified", "Outstanding", "Status", "Delivered", "Due", "Days overdue",
+                    "Reminders"])
+        for x in data["items"]:
+            buyer = x["buyer"]
+            if buyer[:1] in ("=", "+", "-", "@"):
+                buyer = "'" + buyer  # spreadsheet formula injection
+            w.writerow([x["reference"], buyer, x["currency"], x["total"], x["balance"], x["verified"], x["outstanding"], x["status"],
+                        (x["delivered_at"] or "")[:10], (x["due_at"] or "")[:10], x["days_overdue"], x["reminders"]])
+        return Response(out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="receivables-{date.today().isoformat()}.csv"'})
+    return {**data, "can_remind": Permission.PAYMENTS_VERIFY in auth.permissions}
+
+
+@router.post("/orders/{order_id}/balance-reminder")
+async def send_balance_reminder(order_id: str, body: OptionalNoteIn, request: Request, db: DbDep, settings: SettingsDep,
+                                auth: VerifyPayments) -> dict:
+    o = await _get(db, "orders", order_id, "Order")
+    pos = await receivables.remind(db, settings, o, note=body.note, actor=auth.user, req=request)
+    return {"receivable": {k: v for k, v in pos.items() if not k.startswith("_")}}
+
+
+# ---------------------------------------------------------------- P7: payment-schedule amendments
+
+def _schedule_view(s: dict[str, Any], code: str) -> dict[str, Any]:
+    return {"terms": payment_terms.schedule_terms(s), "advance_amount": money.money_str(money.from_bson(s["advance_amount"]), code),
+            "balance_amount": money.money_str(money.from_bson(s["balance_amount"]), code), "source": s.get("source"),
+            "set_at": accounts.iso(s.get("set_at")), "replaced_at": accounts.iso(s.get("replaced_at"))}
+
+
+@router.get("/orders/{order_id}/schedule-amendments")
+async def list_schedule_amendments(order_id: str, db: DbDep, auth: ViewOrders) -> dict:
+    o = await _get(db, "orders", order_id, "Order")
+    rows = [a async for a in db.schedule_amendments.find({"order_id": o["_id"]}).sort("created_at", -1)]
+    names = await _names(db, {a["requested_by"] for a in rows} | {a.get("decided_by") for a in rows})
+    open_one = any(a["status"] in ("requested", "approving") for a in rows)
+    can_amend = Permission.ORDERS_REVIEW_FINANCE in auth.permissions
+    return {"items": [schedule_amendments.view(a, names) for a in rows],
+            "revisions": [_schedule_view(s, o["currency"]) for s in o.get("payment_schedule_history", [])],
+            "can_request": can_amend and not open_one and bool(o.get("payment_schedule")) and o["status"] in schedule_amendments.AMENDABLE,
+            "can_decide": can_amend, "me": str(auth.user["_id"])}
+
+
+@router.post("/orders/{order_id}/schedule-amendments", status_code=201)
+async def request_schedule_amendment(order_id: str, body: ScheduleAmendmentIn, request: Request, db: DbDep, auth: AmendSchedules) -> dict:
+    o = await _get(db, "orders", order_id, "Order")
+    a = await schedule_amendments.request(db, o, body.plan.inputs(), reason=body.reason, buyer_agreement=body.buyer_agreement,
+                                          actor=auth.user, req=request)
+    return {"amendment": schedule_amendments.view(a, {auth.user["_id"]: auth.user["full_name"]})}
+
+
+@router.post("/schedule-amendments/{amendment_id}/decision")
+async def decide_schedule_amendment(amendment_id: str, body: ScheduleAmendmentDecisionIn, request: Request, db: DbDep,
+                                    settings: SettingsDep, auth: AmendSchedules) -> dict:
+    a = await _get(db, "schedule_amendments", amendment_id, "Amendment")
+    await schedule_amendments.decide(db, a, approve=body.decision == "approve", note=body.note, actor=auth.user, req=request)
+    await followups.run_due(db, settings, source_id=a["order_id"])
+    a = await db.schedule_amendments.find_one({"_id": a["_id"]})
+    return {"amendment": schedule_amendments.view(a, await _names(db, {a["requested_by"], a.get("decided_by")}))}
+
+
+@router.post("/schedule-amendments/{amendment_id}/cancel")
+async def cancel_schedule_amendment(amendment_id: str, body: ReasonIn, request: Request, db: DbDep, auth: AmendSchedules) -> dict:
+    a = await _get(db, "schedule_amendments", amendment_id, "Amendment")
+    a = await schedule_amendments.cancel(db, a, reason=body.reason, actor=auth.user, req=request)
+    return {"amendment": schedule_amendments.view(a, await _names(db, {a["requested_by"]}))}
 
 
 @router.post("/orders/{order_id}/cancel")

@@ -10,6 +10,8 @@ import { PageSkeleton } from "@/components/layout/PageSkeleton";
 import { Container } from "@/components/ui/Container";
 import { authRoutes, businessCategories, statusLabels } from "@/lib/auth/options";
 import { backendGet, requireUser } from "@/lib/auth/server";
+import { buyerSearch, readRefine, refineEntries } from "@/lib/ops/search";
+import { ListRefine } from "@/components/ops/ListRefine";
 import { adminTabs } from "@/lib/portal/server";
 import type { AdminBuyerList, VerificationStatus } from "@/lib/auth/types";
 
@@ -33,18 +35,21 @@ async function Buyers({ searchParams }: { searchParams: PageProps<"/admin/buyers
   const rawStatus = pick(params.status);
   const status = (statuses as string[]).includes(rawStatus) ? (rawStatus as VerificationStatus) : "";
   const q = pick(params.q).slice(0, 100);
+  const refine = readRefine(params, buyerSearch);
+  const extra = refineEntries(refine);
   const page = Math.max(1, Math.min(1000, Number.parseInt(pick(params.page), 10) || 1));
 
   const query = new URLSearchParams({ page: String(page), page_size: "20" });
   if (status) query.set("status", status);
   if (q.trim()) query.set("q", q.trim());
+  for (const [k, v] of Object.entries(extra)) query.set(k, v);
   const data = await backendGet<AdminBuyerList>(`/api/admin/buyers?${query}`);
   if (!data) return null;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   const allCount = Object.values(data.status_counts).reduce((sum, n) => sum + (n ?? 0), 0);
 
   const href = (overrides: Record<string, string>) => {
-    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}), ...overrides });
+    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}), ...extra, ...overrides });
     for (const [k, v] of [...next.entries()]) if (!v) next.delete(k);
     const s = next.toString();
     return s ? `${authRoutes.adminBuyers}?${s}` : authRoutes.adminBuyers;
@@ -60,7 +65,10 @@ async function Buyers({ searchParams }: { searchParams: PageProps<"/admin/buyers
       />
       <Container className="py-10 sm:py-14">
         <div className="mb-4 flex justify-end">
-          <ExportLink me={me} module="buyers" href={exportHref("/api/admin/exports/buyers", { status, q })} />
+          <ExportLink me={me} module="buyers" href={exportHref("/api/admin/exports/buyers", { status, q, ...extra })} />
+        </div>
+        <div className="mb-5">
+          <ListRefine action={authRoutes.adminBuyers} spec={buyerSearch} refine={refine} keep={{ status, q }} />
         </div>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <nav aria-label="Filter by status" className="-mx-1 overflow-x-auto px-1 pb-1">
@@ -87,6 +95,7 @@ async function Buyers({ searchParams }: { searchParams: PageProps<"/admin/buyers
           </nav>
           <form role="search" action={authRoutes.adminBuyers} className="flex w-full gap-2 lg:w-80">
             {status ? <input type="hidden" name="status" value={status} /> : null}
+            {Object.entries(extra).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
             <label htmlFor="buyer-search" className="sr-only">
               Search by company name or registration number
             </label>

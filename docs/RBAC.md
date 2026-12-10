@@ -174,3 +174,16 @@ refunds. Four eyes per refund: the requester can neither decide nor record the p
 capability matrix it appears as `payments.manage`. Order cancellation still needs `orders:cancel`; it is refused while
 payments await verification. Every RBAC refusal of a state-changing request is audited (`access.denied`) and rate
 limited per account (30 per 10 minutes, then `429`).
+
+## P7 additions
+
+- **Payment-schedule amendments:** `orders:review_finance` (finance admin) asks and decides; never the requester
+  (`403 four_eyes`, audited, and in the database filter).
+- **Receivables:** `payments:view` sees the report; `payments:verify` sends balance reminders.
+- **Privileged staff accounts:** creating a super admin or elevating to super admin needs a second super admin
+  (four eyes, 7-day expiry). Access reviews are recorded by super admins.
+- **Batch detail correction:** `inventory:manage` asks; `inventory:release` (compliance, the quality decision) approves;
+  never the same person.
+- **Buyer company correction:** `buyers:verify`, with a reason; a material change returns the company to review.
+- **Exports:** RFQs need `rfqs:manage` and quotations `quotations:prepare` (the people who work those lists), shown in
+  the capability matrix as `rfqs.export` and `quotations.export`. No role gained or lost any other permission.

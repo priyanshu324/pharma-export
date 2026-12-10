@@ -53,9 +53,9 @@ log = logging.getLogger("app.audited")
 COVERED: dict[str, re.Pattern[str]] = {
     "payments": re.compile(r"^payment\.(voided|verified|rejected|refund_requested|refund_approved|refund_rejected|refund_cancelled|refund_paid)$"),
     "quotations": re.compile(r"^quotation\.(withdrawn|approved|accepted|rejected)$"),
-    "orders": re.compile(r"^order\.(created|[a-z]+_approved|inventory_confirmed|rejected|in_fulfilment|cancelled)$"),
+    "orders": re.compile(r"^order\.(created|[a-z]+_approved|inventory_confirmed|rejected|in_fulfilment|cancelled|payment_schedule_amended)$"),
     # P6
-    "organizations": re.compile(r"^buyer\.(approved|rejected|info_requested|suspended|reinstated)$"),
+    "organizations": re.compile(r"^buyer\.(approved|rejected|info_requested|suspended|reinstated|details_corrected)$"),
     "product_eligibility": re.compile(r"^eligibility\.(approved|restricted|rejected|information_required|under_review)$"),
     "controlled_documents": re.compile(r"^document\.(verified|rejected)$"),
     "shipments": re.compile(r"^shipment\.(preparing|ready_for_dispatch|dispatched|in_transit|delayed|delivered|cancelled)$"),
@@ -100,6 +100,25 @@ async def supports_transactions(db: AsyncDatabase) -> bool:
             return False  # not cached: decide again on the next call
         _transactions[key] = bool(hello.get("setName") or hello.get("msg") == "isdbgrid")
     return _transactions[key]
+
+
+class TopologyError(RuntimeError):
+    """Production is connected to a standalone MongoDB server (P8: transactions are required in production)."""
+
+
+async def ensure_production_topology(db: AsyncDatabase, environment: str) -> None:
+    """Refuse to run in production without transactions (P8, M5). On standalone MongoDB every covered change still has
+    its audit event (the pending_audit marker and recovery), but dispatch, stock and payment changes are then not atomic:
+    a crash leaves work for recovery instead of rolling back. Development and tests keep both paths."""
+    if environment != "production":
+        return
+    try:
+        hello = await db.client.admin.command("hello")
+    except PyMongoError as exc:
+        raise TopologyError(f"Cannot read the MongoDB topology: {exc}") from exc
+    if not (hello.get("setName") or hello.get("msg") == "isdbgrid"):
+        raise TopologyError("Production needs a MongoDB replica set or sharded cluster (MongoDB Atlas): this server is "
+                            "standalone, so multi-document transactions are unavailable. Refusing to start.")
 
 
 # ---------------------------------------------------------------- the covered write

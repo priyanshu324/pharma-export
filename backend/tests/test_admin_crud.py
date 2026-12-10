@@ -188,6 +188,8 @@ def rows(r):
     ("payments", ["fin", "boss"], ["sales", "inv", "ops"]),  # payment records: finance only
     ("shipments", ["ops", "sales", "fin"], ["inv", "comp"]),  # Inventory has no shipment access
     ("buyers", ["comp", "boss"], ["sales", "inv", "fin", "ops"]),  # contact data: verification permission
+    ("rfqs", ["sales", "boss"], ["inv", "fin", "ops", "comp"]),  # P7: the people who handle RFQs
+    ("quotations", ["sales", "boss"], ["inv", "fin", "ops", "comp"]),  # P7: the people who prepare quotations
 ])
 def test_exports_follow_the_matrix(setup, module, allowed, refused):
     for who in allowed:

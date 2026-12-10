@@ -1600,6 +1600,58 @@ SCHEMAS["access_reviews"] = {
 INDEXES["access_reviews"] = [IndexModel([("created_at", DESCENDING)], name="recent")]
 
 
+# ---------------------------------------------------------------- P7: payment-schedule amendments (app/schedule_amendments.py)
+
+SCHEMAS["schedule_amendments"] = {
+    "bsonType": "object",
+    "required": ["order_id", "order_reference", "organization_id", "status", "proposed", "previous", "base_set_at", "reason",
+                 "buyer_agreement", "requested_by", "requested_at", "history", "version", "created_at", "updated_at"],
+    "properties": {
+        "order_id": OID, "order_reference": REFERENCE, "organization_id": OID,
+        "status": {"enum": ["requested", "approving", "approved", "rejected", "cancelled", "failed"]},
+        "proposed": {"bsonType": "object"}, "previous": {"bsonType": "object"}, "base_set_at": DATE,
+        "reason": _str(10, 1000), "buyer_agreement": _str(3, 200), "requested_by": OID, "requested_at": DATE,
+        "decided_by": OPT_OID, "decided_at": OPT_DATE, "decision_note": _opt_str(1000), "failure": _opt_str(500),
+        "history": {"bsonType": "array"}, "version": {"bsonType": ["int", "long"], "minimum": 1}, "created_at": DATE, "updated_at": DATE,
+    },
+}
+INDEXES["schedule_amendments"] = [
+    # One open amendment per order (requested, or being applied).
+    IndexModel([("order_id", ASCENDING)], unique=True, name="one_open_per_order",
+               partialFilterExpression={"status": {"$in": ["requested", "approving"]}}),
+    IndexModel([("order_id", ASCENDING), ("created_at", DESCENDING)], name="order_recent"),
+]
+# Orders keep every replaced schedule (P7): orders.payment_schedule_history[] (the schedule as it was, plus replaced_at
+# and replaced_by_amendment). Schedules set by an amendment carry source "amendment" and amendment_id.
+
+
+# P7: receivables. orders.balance_reminders[] = {at, by, outstanding, audit_id, note}; maintenance_marks holds one
+# document per once-a-day job run ("receivables-digest:YYYY-MM-DD").
+SCHEMAS["maintenance_marks"] = {"bsonType": "object", "required": ["_id", "at"], "properties": {"_id": _str(3, 100), "at": DATE}}
+INDEXES["maintenance_marks"] = [IndexModel([("at", DESCENDING)], name="recent")]
+
+
+# ---------------------------------------------------------------- P7: batch detail corrections (app/batch_corrections.py)
+
+SCHEMAS["batch_corrections"] = {
+    "bsonType": "object",
+    "required": ["batch_id", "product_id", "status", "before", "after", "reason", "requested_by", "requested_at", "history", "created_at",
+                 "updated_at"],
+    "properties": {
+        "batch_id": OID, "product_id": OID, "status": {"enum": ["requested", "approving", "approved", "rejected", "cancelled", "failed"]},
+        "before": {"bsonType": "object"}, "after": {"bsonType": "object"}, "reason": _str(10, 1000), "requested_by": OID, "requested_at": DATE,
+        "decided_by": OPT_OID, "decided_at": OPT_DATE, "decision_note": _opt_str(1000), "failure": _opt_str(500),
+        "history": {"bsonType": "array"}, "created_at": DATE, "updated_at": DATE,
+    },
+}
+INDEXES["batch_corrections"] = [
+    IndexModel([("batch_id", ASCENDING)], unique=True, name="one_open_per_batch",
+               partialFilterExpression={"status": {"$in": ["requested", "approving"]}}),
+    IndexModel([("batch_id", ASCENDING), ("created_at", DESCENDING)], name="batch_recent"),
+    IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_recent"),
+]
+
+
 # ---------------------------------------------------------------- P6: refunds (app/refunds.py)
 
 SCHEMAS["payments"]["properties"]["refund_committed"] = {"bsonType": ["decimal", "null"]}
@@ -1717,6 +1769,10 @@ async def init_db(db: AsyncDatabase) -> None:
 
 def connect(uri: str) -> AsyncMongoClient:
     return AsyncMongoClient(uri, tz_aware=True, appname="pharma-export-api", serverSelectionTimeoutMS=8000)
+
+
+# P8: uploads the malware scanner flagged. Never served by any endpoint; kept for the security review.
+QUARANTINE_BUCKET = "quarantine"
 
 
 def document_bucket(db: AsyncDatabase, name: str = DOCUMENT_BUCKET) -> AsyncGridFSBucket:

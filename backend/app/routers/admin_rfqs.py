@@ -9,14 +9,14 @@ Permissions (checked on every route):
 """
 
 import re
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from datetime import UTC, date, datetime
+from typing import Annotated, Any, Literal
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pymongo.errors import DuplicateKeyError
 
-from .. import accounts, audit, compliance, documents, followups, notifications, payment_terms
+from .. import accounts, audit, compliance, documents, followups, listing, notifications, payment_terms
 from ..config import Settings
 from ..db import RFQ_DOCUMENT_BUCKET
 from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_permission
@@ -203,6 +203,18 @@ async def _rfq_detail(db, rfq: dict[str, Any], auth: Auth) -> dict[str, Any]:
 # ---------------------------------------------------------------- RFQs
 
 
+RfqSort = Literal["submitted", "oldest", "updated"]
+RfqDateField = Literal["submitted", "updated"]
+_RFQ_SORTS = {"submitted": listing.sort_spec("submitted_at", -1), "oldest": listing.sort_spec("submitted_at", 1),
+              "updated": listing.sort_spec("updated_at", -1)}
+_RFQ_DATES = {"submitted": "submitted_at", "updated": "updated_at"}
+QuotationSort = Literal["updated", "created", "valid_until"]
+QuotationDateField = Literal["created", "updated", "valid_until"]
+_QUOTATION_SORTS = {"updated": listing.sort_spec("updated_at", -1), "created": listing.sort_spec("created_at", -1),
+                    "valid_until": listing.sort_spec("valid_until", 1)}
+_QUOTATION_DATES = {"created": "created_at", "updated": "updated_at", "valid_until": "valid_until"}
+
+
 @router.get("/rfqs")
 async def list_rfqs(
     db: DbDep,
@@ -210,6 +222,10 @@ async def list_rfqs(
     status: Annotated[RfqStatus | None, Query()] = None,
     assigned: Annotated[str | None, Query(pattern="^(me|unassigned)$")] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    date_field: Annotated[RfqDateField, Query()] = "submitted",
+    date_from: Annotated[date | None, Query(alias="from")] = None,
+    date_to: Annotated[date | None, Query(alias="to")] = None,
+    sort: Annotated[RfqSort, Query()] = "submitted",
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -225,8 +241,9 @@ async def list_rfqs(
         pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
         org_ids = await db.organizations.distinct("_id", {"legal_name": pattern})
         query["$or"] = [{"reference": pattern}, {"organization_id": {"$in": org_ids}}, {"buyer_reference": pattern}]
+    query.update(listing.day_span(_RFQ_DATES[date_field], date_from, date_to))
     total = await db.rfqs.count_documents(query)
-    cursor = db.rfqs.find(query).sort([("submitted_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size)
+    cursor = db.rfqs.find(query).sort(_RFQ_SORTS[sort]).skip((page - 1) * page_size).limit(page_size)
     rows = [r async for r in cursor]
     orgs = {o["_id"]: o async for o in db.organizations.find({"_id": {"$in": [r["organization_id"] for r in rows]}},
                                                                  {"legal_name": 1, "country": 1, "country_other": 1})}
@@ -419,6 +436,10 @@ async def list_quotations(
     auth: ViewRfqs,
     status: Annotated[QuotationStatus | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    date_field: Annotated[QuotationDateField, Query()] = "updated",
+    date_from: Annotated[date | None, Query(alias="from")] = None,
+    date_to: Annotated[date | None, Query(alias="to")] = None,
+    sort: Annotated[QuotationSort, Query()] = "updated",
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -429,8 +450,9 @@ async def list_quotations(
     if q and q.strip():
         pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
         query["$or"] = [{"reference": pattern}, {"buyer.legal_name": pattern}]
+    query.update(listing.day_span(_QUOTATION_DATES[date_field], date_from, date_to))
     total = await db.quotations.count_documents(query)
-    cursor = db.quotations.find(query).sort([("updated_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size)
+    cursor = db.quotations.find(query).sort(_QUOTATION_SORTS[sort]).skip((page - 1) * page_size).limit(page_size)
     rows = [x async for x in cursor]
     names = await _names(db, {x["prepared_by"] for x in rows})
     refs = {r["_id"]: r["reference"] async for r in db.rfqs.find({"_id": {"$in": [x["rfq_id"] for x in rows]}}, {"reference": 1})}

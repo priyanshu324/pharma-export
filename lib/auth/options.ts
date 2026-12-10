@@ -25,6 +25,7 @@ export const authRoutes = {
   adminDashboard: "/admin/dashboard",
   adminOrders: "/admin/orders",
   adminPayments: "/admin/payments",
+  adminReceivables: "/admin/receivables",
   adminShipments: "/admin/shipments",
   adminInventory: "/admin/inventory",
   adminProducts: "/admin/products",

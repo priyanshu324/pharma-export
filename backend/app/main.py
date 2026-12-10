@@ -14,8 +14,10 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from . import errors
 from .config import Settings, get_settings
-from . import audited, followups
-from .db import connect, init_db
+from datetime import UTC, datetime
+
+from . import audit, audited, followups, malware
+from .db import QUARANTINE_BUCKET, connect, document_bucket, init_db
 from .routers import (
     admin,
     admin_audit,
@@ -80,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = connect(settings.mongodb_uri)
         await client.admin.command("ping")
         db = client[settings.mongodb_db]
+        await audited.ensure_production_topology(db, settings.environment)  # P8: production refuses standalone MongoDB
         if settings.init_db_on_startup:
             await init_db(db)
         try:  # covered changes interrupted before their audit record was written (app/audited.py)
@@ -110,6 +113,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     errors.install(app)
+
+    @app.exception_handler(malware.MalwareDetected)
+    async def _malware(request: Request, exc: malware.MalwareDetected) -> JSONResponse:
+        """P8: keep the flagged file in quarantine (once per content hash) and audit the attempt, then refuse it."""
+        db = request.app.state.db
+        try:
+            bucket = document_bucket(db, QUARANTINE_BUCKET)
+            if await db[f"{QUARANTINE_BUCKET}.files"].count_documents({"metadata.sha256": exc.sha256}, limit=1) == 0:
+                await bucket.upload_from_stream(exc.filename, exc.data, metadata={
+                    "sha256": exc.sha256, "signature": exc.signature, "size": len(exc.data), "path": request.url.path,
+                    "quarantined_at": datetime.now(UTC)})
+            from .deps import optional_auth  # the uploader, when signed in (registration uploads have no session)
+            who = await optional_auth(request, db, request.app.state.settings)
+            await audit.record(db, "document.malware_detected", request=request, actor=who.user if who else None,
+                               outcome="denied", signature=exc.signature,
+                               sha256=exc.sha256, size=len(exc.data), filename=exc.filename, path=request.url.path)
+        except Exception:  # noqa: BLE001  the upload is refused either way
+            error_log.exception("could not quarantine or audit a flagged upload")
+        return JSONResponse({"error": {"code": exc.code, "message": exc.message, "fields": exc.fields}}, status_code=exc.status)
 
     # Whole-request ceiling for uploads: every allowed file at the maximum size plus form fields.
     max_body = settings.max_upload_bytes * settings.max_documents_per_request + 1024 * 1024

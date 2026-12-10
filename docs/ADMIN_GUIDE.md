@@ -338,3 +338,29 @@ what is still refundable) and the reason. Another finance user approves or rejec
 bank, records it as paid with the bank reference of the outgoing transfer; the buyer is then told. A request can be
 cancelled while it awaits a decision. Nothing is deleted: rejected and cancelled refunds stay listed, and the payment's
 history shows every step.
+
+## Schedule changes, receivables, privileged accounts and corrections (P7)
+
+**Changing an order's payment schedule** (finance). On the order, *Payment schedule changes* → propose the new split
+with the reason and where the buyer agreed in writing (email date, signed letter). A second finance user approves or
+rejects it. Approval replaces the schedule at once and tells the buyer; earlier schedules stay listed. Only possible
+before dispatch.
+
+**Receivables** (Payments → *Receivables*). Balances owed on delivered orders, with totals per currency and a CSV. A
+reminder can be sent once a day per order. Nothing shows as overdue until the business decides the due period
+(`RECEIVABLE_DUE_DAYS`); the page says so.
+
+**Super-admin accounts.** Inviting a super admin or promoting someone to super admin creates a request under Staff →
+*Privileged requests*; another super admin must approve it within 7 days. Staff → *Access review* lists every account
+with warnings (no two-step sign-in, no sign-in for 90 days, expired invitation); record the review when done.
+
+**Correcting a batch** (inventory). On a quarantined, unreserved batch never used on an order: *Detail corrections* →
+the corrected number or dates and the evidence. A quality user approves it. Released or used batches are never
+rewritten: block them and receive a new batch instead.
+
+**Correcting a buyer company** (compliance). On the buyer: *Correct company details* (fill in only what changes) or
+*Correct the address*, with the reason. The buyer is told. A new legal name, registration number or importer licence
+sends an approved company back to review.
+
+**Lists.** Buyers, RFQs, quotations and orders can be narrowed to a date range and sorted; the CSV follows the same
+search.

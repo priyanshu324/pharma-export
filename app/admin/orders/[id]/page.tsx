@@ -9,6 +9,7 @@ import { AdminFrame, SimpleTable } from "@/components/admin/Kit";
 import { ComplianceBlocks } from "@/components/compliance/Parts";
 import { PageSkeleton } from "@/components/layout/PageSkeleton";
 import { ApprovalProgress, OrderLines, OrderTerms, PaymentSummaryPanel } from "@/components/ops/OrderParts";
+import { type AmendmentList, ScheduleAmendmentsPanel } from "@/components/ops/ScheduleAmendments";
 import { StatusPill, Timeline } from "@/components/rfq/Display";
 import { Notice } from "@/components/ui/Notice";
 import { authRoutes } from "@/lib/auth/options";
@@ -48,6 +49,7 @@ async function OrderView({ params }: { params: PageProps<"/admin/orders/[id]">["
   const review = actions.find((a) => a.startsWith("review:"))?.split(":")[1];
   const plan = review === "inventory" ? await backendGet<Plan>(`/api/admin/orders/${o.id}/allocation-plan`) : null;
   const stepLabel = approvalSteps.find((s) => s.key === review)?.label;
+  const amendments = await backendGet<AmendmentList>(`/api/admin/orders/${o.id}/schedule-amendments`);
 
   return (
     <AdminFrame
@@ -153,6 +155,7 @@ async function OrderView({ params }: { params: PageProps<"/admin/orders/[id]">["
             <OrderTerms order={o} />
             <div className="mt-4"><DetailList rows={[["Created by", o.created_by], ["Created", formatDateTime(o.created_at)]]} /></div>
           </Panel>
+          {amendments ? <ScheduleAmendmentsPanel orderId={o.id} currency={o.currency} data={amendments} /> : null}
           {actions.includes("cancel") ? (
             <Panel title="Cancel order" id="cancel">
               <ApiForm endpoint={`/api/admin/orders/${o.id}/cancel`} variant="danger" fields={[{ name: "reason", label: "Reason", type: "textarea", wide: true }]} submitLabel="Cancel order" success="Cancelled; reserved stock released." />

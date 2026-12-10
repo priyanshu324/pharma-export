@@ -14,6 +14,7 @@ from .config import Settings
 from .db import DOCUMENT_BUCKET, document_bucket
 from .domain import DOCUMENT_TYPES, FILE_SIGNATURES
 from .errors import ApiError
+from .malware import check as malware_check
 
 _EXT = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg"}
 
@@ -67,6 +68,8 @@ async def validate_uploads(
             raise ApiError(413, "file_too_large", f"Each file must be {limit_mb} MB or smaller.", fields={field: f"Each file must be {limit_mb} MB or smaller."})
         if not data:
             raise ApiError(422, "validation_error", "This file is empty.", fields={field: "This file is empty."})
+        # P8: scan every uploaded byte first (an infected file is quarantined whatever its type).
+        await malware_check(data, settings, filename=(upload.filename or "upload")[:200], field=field)
         content_type = _sniff(data)
         if content_type is None:
             raise ApiError(415, "unsupported_file", "Upload PDF, JPEG or PNG files only.", fields={field: "Upload PDF, JPEG or PNG files only."})

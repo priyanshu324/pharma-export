@@ -12,13 +12,13 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from .. import audit, ratelimit
+from .. import audit, listing, ratelimit
 from ..deps import Auth, DbDep, csrf_protect, require_any_permission, require_permission
-from ..domain import BatchStatus, OrderStatus, PaymentStatus, QualityStatus, ShipmentStatus, VerificationStatus
+from ..domain import BatchStatus, OrderStatus, PaymentStatus, QualityStatus, QuotationStatus, RfqStatus, ShipmentStatus, VerificationStatus
 from ..exports import EXPORT_LIMIT, csv_response
 from ..security.capabilities import MODULE_ACTIONS
 from ..security.rbac import Permission
-from . import admin, admin_catalogue, admin_inventory, admin_orders, enquiries
+from . import admin, admin_catalogue, admin_inventory, admin_orders, admin_rfqs, enquiries
 
 router = APIRouter(prefix="/api/admin/exports", tags=["admin-exports"],
                    dependencies=[Depends(csrf_protect), Depends(require_permission(Permission.ADMIN_ACCESS))])
@@ -61,14 +61,65 @@ async def _limit(db, auth: Auth) -> None:
 @router.get("/buyers")
 async def export_buyers(request: Request, db: DbDep, auth: _may_export("buyers"),
                         status: Annotated[VerificationStatus | None, Query()] = None,
-                        q: Annotated[str | None, Query(max_length=100)] = None) -> Response:
+                        q: Annotated[str | None, Query(max_length=100)] = None,
+                        date_field: Annotated[admin.BuyerDateField, Query()] = "submitted",
+                        date_from: Annotated[date | None, Query(alias="from")] = None,
+                        date_to: Annotated[date | None, Query(alias="to")] = None,
+                        sort: Annotated[admin.BuyerSort, Query()] = "submitted") -> Response:
+    listing.check_range(date_from, date_to)
     await _limit(db, auth)
-    items = await _collect(lambda page: admin.list_buyers(db=db, _=auth, status=status, q=q, page=page, page_size=100))
+    items = await _collect(lambda page: admin.list_buyers(db=db, _=auth, status=status, q=q, date_field=date_field, date_from=date_from,
+                                                          date_to=date_to, sort=sort, page=page, page_size=100))
     return await _export(request, db, auth, "buyer", "buyers", [
         ("company", "legal_name"), ("country", "country"), ("business_category", "business_category"), ("verification_status", "status"),
         ("submitted_at_utc", "submitted_at"), ("documents", "document_count"), ("contact_name", "contact.full_name"),
         ("contact_email", "contact.email"), ("email_verified", "contact.email_verified")], items,
-        {"status": status and status.value, "q": q})
+        {"status": status and status.value, "q": q, "date_field": date_field, "from": date_from and date_from.isoformat(),
+         "to": date_to and date_to.isoformat(), "sort": sort})
+
+
+@router.get("/rfqs")
+async def export_rfqs(request: Request, db: DbDep, auth: _may_export("rfqs"),
+                      status: Annotated[RfqStatus | None, Query()] = None,
+                      assigned: Annotated[str | None, Query(pattern="^(me|unassigned)$")] = None,
+                      q: Annotated[str | None, Query(max_length=100)] = None,
+                      date_field: Annotated[admin_rfqs.RfqDateField, Query()] = "submitted",
+                      date_from: Annotated[date | None, Query(alias="from")] = None,
+                      date_to: Annotated[date | None, Query(alias="to")] = None,
+                      sort: Annotated[admin_rfqs.RfqSort, Query()] = "submitted") -> Response:
+    """The RFQs matching the same search as the list (P7)."""
+    listing.check_range(date_from, date_to)
+    await _limit(db, auth)
+    items = await _collect(lambda page: admin_rfqs.list_rfqs(db=db, auth=auth, status=status, assigned=assigned, q=q, date_field=date_field,
+                                                             date_from=date_from, date_to=date_to, sort=sort, page=page, page_size=100))
+    return await _export(request, db, auth, "rfq", "rfqs", [
+        ("reference", "reference"), ("buyer", "buyer.legal_name"), ("buyer_country", "buyer.country"), ("status", "status"),
+        ("destination", "destination_country"), ("item_count", "item_count"), ("assigned_to", "assigned_to"),
+        ("quotation", "quotation.reference"), ("quotation_status", "quotation.status"), ("submitted_at_utc", "submitted_at"),
+        ("updated_at_utc", "updated_at")], items,
+        {"status": status and status.value, "assigned": assigned, "q": q, "date_field": date_field,
+         "from": date_from and date_from.isoformat(), "to": date_to and date_to.isoformat(), "sort": sort})
+
+
+@router.get("/quotations")
+async def export_quotations(request: Request, db: DbDep, auth: _may_export("quotations"),
+                            status: Annotated[QuotationStatus | None, Query()] = None,
+                            q: Annotated[str | None, Query(max_length=100)] = None,
+                            date_field: Annotated[admin_rfqs.QuotationDateField, Query()] = "updated",
+                            date_from: Annotated[date | None, Query(alias="from")] = None,
+                            date_to: Annotated[date | None, Query(alias="to")] = None,
+                            sort: Annotated[admin_rfqs.QuotationSort, Query()] = "updated") -> Response:
+    """The quotations matching the same search as the list (P7)."""
+    listing.check_range(date_from, date_to)
+    await _limit(db, auth)
+    items = await _collect(lambda page: admin_rfqs.list_quotations(db=db, auth=auth, status=status, q=q, date_field=date_field,
+                                                                   date_from=date_from, date_to=date_to, sort=sort, page=page, page_size=100))
+    return await _export(request, db, auth, "quotation", "quotations", [
+        ("reference", "reference"), ("rfq", "rfq_reference"), ("buyer", "buyer"), ("status", "status"), ("revision", "revision"),
+        ("currency", "currency"), ("total", "total"), ("valid_until_utc", "valid_until"), ("prepared_by", "prepared_by"),
+        ("updated_at_utc", "updated_at")], items,
+        {"status": status and status.value, "q": q, "date_field": date_field, "from": date_from and date_from.isoformat(),
+         "to": date_to and date_to.isoformat(), "sort": sort})
 
 
 @router.get("/products")
@@ -116,13 +167,20 @@ async def export_inventory(request: Request, db: DbDep, auth: _may_export("inven
 @router.get("/orders")
 async def export_orders(request: Request, db: DbDep, auth: _may_export("orders"),
                         status: Annotated[OrderStatus | None, Query()] = None,
-                        q: Annotated[str | None, Query(max_length=100)] = None) -> Response:
+                        q: Annotated[str | None, Query(max_length=100)] = None,
+                        date_field: Annotated[admin_orders.OrderDateField, Query()] = "created",
+                        date_from: Annotated[date | None, Query(alias="from")] = None,
+                        date_to: Annotated[date | None, Query(alias="to")] = None,
+                        sort: Annotated[admin_orders.OrderSort, Query()] = "updated") -> Response:
+    listing.check_range(date_from, date_to)
     await _limit(db, auth)
-    items = await _collect(lambda page: admin_orders.list_orders(db=db, auth=auth, status=status, q=q, page=page, page_size=100))
+    items = await _collect(lambda page: admin_orders.list_orders(db=db, auth=auth, status=status, q=q, date_field=date_field,
+                                                                 date_from=date_from, date_to=date_to, sort=sort, page=page, page_size=100))
     return await _export(request, db, auth, "order", "orders", [
         ("reference", "reference"), ("buyer", "buyer"), ("status", "status"), ("waiting_for", "waiting_for"), ("currency", "currency"),
         ("total", "total"), ("destination", "destination_country"), ("created_at_utc", "created_at"), ("updated_at_utc", "updated_at")], items,
-        {"status": status and status.value, "q": q})
+        {"status": status and status.value, "q": q, "date_field": date_field, "from": date_from and date_from.isoformat(),
+         "to": date_to and date_to.isoformat(), "sort": sort})
 
 
 @router.get("/payments")

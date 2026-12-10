@@ -4,16 +4,16 @@ Every route requires `admin:access` plus its own permission, checked server-side
 """
 
 import re
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from datetime import UTC, date, datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from .. import accounts, audit, audited, documents, followups, mfa, notifications, sessions
+from .. import accounts, audit, audited, documents, followups, listing, mfa, notifications, sessions
 from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_permission
 from ..domain import VerificationStatus as VS
 from ..errors import ApiError
-from ..models import DecisionIn, NoteIn
+from ..models import BuyerCorrectionIn, DecisionIn, NoteIn
 from ..security.rbac import Permission
 from .buyer import file_response
 
@@ -80,12 +80,23 @@ async def _org_or_404(db, org_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- buyers
 
 
+BuyerSort = Literal["submitted", "oldest", "name"]
+BuyerDateField = Literal["submitted", "created"]
+_BUYER_SORTS = {"submitted": listing.sort_spec("verification.submitted_at", -1), "oldest": listing.sort_spec("verification.submitted_at", 1),
+                "name": listing.sort_spec("legal_name", 1)}
+_BUYER_DATES = {"submitted": "verification.submitted_at", "created": "created_at"}
+
+
 @router.get("/buyers")
 async def list_buyers(
     db: DbDep,
     _: ViewBuyers,
     status: Annotated[VS | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    date_field: Annotated[BuyerDateField, Query()] = "submitted",
+    date_from: Annotated[date | None, Query(alias="from")] = None,
+    date_to: Annotated[date | None, Query(alias="to")] = None,
+    sort: Annotated[BuyerSort, Query()] = "submitted",
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -95,10 +106,11 @@ async def list_buyers(
     if q and q.strip():
         pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
         query["$or"] = [{"legal_name": pattern}, {"registration_number": pattern}]
+    query.update(listing.day_span(_BUYER_DATES[date_field], date_from, date_to))
     total = await db.organizations.count_documents(query)
     cursor = (
         db.organizations.find(query)
-        .sort([("verification.submitted_at", -1), ("_id", -1)])
+        .sort(_BUYER_SORTS[sort])
         .skip((page - 1) * page_size)
         .limit(page_size)
     )
@@ -239,6 +251,68 @@ async def decide(org_id: str, body: DecisionIn, request: Request, db: DbDep, set
             raise ApiError(409, "email_unverified", "The buyer has not confirmed their email address yet.")
     await _transition(db, settings, request, auth, org, sources=sources, target=target, action=action, note=body.note)
     return await get_buyer(org_id, db, auth)
+
+
+# ---------------------------------------------------------------- P7: staff correction of company details
+
+MATERIAL_FIELDS = ("legal_name", "registration_number", "importer_licence")
+CORRECTABLE = (VS.PENDING.value, VS.INFO_REQUESTED.value, VS.APPROVED.value)
+_LABELS = {"legal_name": "legal name", "address": "address", "registration_number": "registration number", "tax_id": "tax ID",
+           "importer_licence": "importer licence"}
+
+
+@router.post("/buyers/{org_id}/correct")
+async def correct_buyer(org_id: str, body: BuyerCorrectionIn, request: Request, db: DbDep, settings: SettingsDep, auth: Verify) -> dict:
+    """Correct a typo in a buyer company's details (buyers:verify, reason required, before/after audit). A material change
+    (legal name, registration number, importer licence) sends an approved company back to verification. Orders and
+    quotations keep the details they were made with (they hold their own snapshot)."""
+    org = await _org_or_404(db, org_id)
+    status = org["verification"]["status"]
+    if status not in CORRECTABLE:
+        raise ApiError(409, "not_correctable", f"A company that is {status.replace('_', ' ')} cannot be corrected. Reinstate or review it first.")
+    given = {k for k in body.model_fields_set if getattr(body, k) is not None}  # empty fields are left unchanged
+    proposed: dict[str, Any] = {}
+    for field in ("legal_name", "registration_number", "tax_id"):
+        if field in given:
+            proposed[field] = getattr(body, field)
+    if body.address is not None:
+        proposed["address"] = body.address.model_dump()
+    if given & {"importer_licence_number", "importer_licence_authority", "importer_licence_expiry"}:
+        if not body.importer_licence_number:
+            raise ApiError(422, "validation_error", "Enter the importer licence number with the other licence details.",
+                           fields={"importer_licence_number": "Required with the other licence fields."})
+        proposed["importer_licence"] = {"number": body.importer_licence_number, "issuing_authority": body.importer_licence_authority,
+                                        "expiry_date": body.importer_licence_expiry.isoformat() if body.importer_licence_expiry else None}
+    for field in body.clear:
+        if field in proposed:
+            raise ApiError(422, "validation_error", f"Either correct or remove the {_LABELS[field]}, not both.", fields={field: "Choose one."})
+        proposed[field] = None
+    changes = {k: v for k, v in proposed.items() if v != org.get(k)}
+    if not changes:
+        raise ApiError(422, "validation_error", "Nothing would change.", fields={"legal_name": "Enter the corrected details."})
+    material = any(k in MATERIAL_FIELDS for k in changes)
+    target = VS.PENDING.value if material and status == VS.APPROVED.value else status
+    now = datetime.now(UTC)
+    what = ", ".join(_LABELS[k] for k in changes)
+    note = f"Company details corrected by our team ({what}): {body.reason}"
+    event = audit.build_event("buyer.details_corrected", request=request, actor=auth.user, target_type="organization", target_id=org["_id"],
+                              before={k: org.get(k) for k in changes}, after=changes, reason=body.reason, material=material,
+                              from_status=status, to_status=target)
+    body_text = f"Our team corrected your company's {what}. Reason: {body.reason}"
+    if target != status:
+        body_text += ("\n\nBecause these details identify your company, we are checking them again. Access to the private catalogue "
+                      "and new requests is paused until the review is finished; existing orders continue.")
+    after = followups.org_notice(org["_id"], kind="buyer.details_corrected", level="warning" if target != status else "info",
+                                 title="Your company details were corrected", body=body_text, link="/account")
+    updated = await audited.apply(
+        db, "organizations", query={"_id": org["_id"], "verification.status": status, "updated_at": org["updated_at"]},
+        update={"$set": {**changes, "verification.status": target, "updated_at": now},
+                "$push": {"verification.history": {"status": target, "note": note, "actor_id": auth.user["_id"], "at": now}}},
+        event=event, follow_ups=after)
+    if updated is None:
+        raise ApiError(409, "stale_version", "This company was changed by someone else. Reload it and try again.")
+    await followups.run_due(db, settings, source_id=org["_id"])
+    return {**await get_buyer(org_id, db, auth), "returned_to_review": target != status}
 
 
 @router.post("/buyers/{org_id}/suspend")

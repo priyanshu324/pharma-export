@@ -5,6 +5,7 @@ import { ArrowLeft, Download, FileText } from "lucide-react";
 import { Suspense } from "react";
 
 import { DetailList, Panel, PortalHeader } from "@/components/account/PortalHeader";
+import { ApiForm } from "@/components/admin/ApiForm";
 import { DecisionPanel } from "@/components/admin/DecisionPanel";
 import { StatusBadge } from "@/components/auth/StatusBadge";
 import { PageSkeleton } from "@/components/layout/PageSkeleton";
@@ -195,6 +196,40 @@ async function Buyer({ params }: { params: PageProps<"/admin/buyers/[id]">["para
                 </div>
               ) : null}
             </Panel>
+
+            {can(me, "buyers", "approve") && ["pending", "info_requested", "approved"].includes(org.status) ? (
+              <Panel title="Correct company details" id="correct"
+                description="Fix a typo, with a reason. Fill in only what changes; empty fields stay as they are. A new legal name, registration number or importer licence sends an approved company back to review. Existing orders and quotations keep the details they were made with.">
+                <ApiForm endpoint={`/api/admin/buyers/${org.id}/correct`} submitLabel="Correct details" variant="secondary"
+                  success="Company details corrected. The buyer has been told."
+                  confirm="Correct this company's details? The change and your reason are recorded and shown to the buyer."
+                  fields={[
+                    { name: "legal_name", label: "Legal name", optional: true, placeholder: org.legal_name, wide: true },
+                    { name: "registration_number", label: "Registration number", optional: true },
+                    { name: "tax_id", label: "Tax ID", optional: true },
+                    { name: "importer_licence_number", label: "Importer licence number", optional: true },
+                    { name: "importer_licence_authority", label: "Licence issuing authority", optional: true },
+                    { name: "importer_licence_expiry", label: "Licence expiry", type: "date", optional: true },
+                    { name: "clear", label: "Remove", type: "multiselect", optional: true, wide: true,
+                      options: [{ value: "tax_id", label: "Tax ID" }, { value: "importer_licence", label: "Importer licence" }] },
+                    { name: "reason", label: "Reason for the correction", type: "textarea", wide: true },
+                  ]} />
+                <div className="mt-6 border-t border-line pt-5">
+                  <p className="text-sm font-semibold text-brand-900">Correct the address</p>
+                  <ApiForm endpoint={`/api/admin/buyers/${org.id}/correct`} submitLabel="Correct address" variant="secondary"
+                    success="Address corrected. The buyer has been told."
+                    confirm="Replace this company's address? The change and your reason are recorded and shown to the buyer."
+                    fields={[
+                      { name: "address.line1", label: "Address line 1", defaultValue: a.line1, wide: true },
+                      { name: "address.line2", label: "Address line 2", optional: true, defaultValue: a.line2 ?? "", wide: true },
+                      { name: "address.city", label: "City", defaultValue: a.city },
+                      { name: "address.region", label: "Region", optional: true, defaultValue: a.region ?? "" },
+                      { name: "address.postal_code", label: "Postal code", optional: true, defaultValue: a.postal_code ?? "" },
+                      { name: "reason", label: "Reason for the correction", type: "textarea", wide: true },
+                    ]} />
+                </div>
+              </Panel>
+            ) : null}
 
             <Panel title="Status history" id="history">
               <ol className="space-y-4 text-sm">

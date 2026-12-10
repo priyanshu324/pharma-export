@@ -42,7 +42,7 @@ log = logging.getLogger("app.followups")
 KINDS = ("order.release_stock", "rfq.close", "notify.organization", "notify.users", "email.organization", "record.transition",
          "record.insert", "audit.event", "rfq.quoted", "email.users")
 # Collections the generic record follow-ups may write (P5/P6): nothing else, whatever a stored payload says.
-RECORD_COLLECTIONS = {"orders", "shipments", "refunds"}
+RECORD_COLLECTIONS = {"orders", "shipments", "refunds", "schedule_amendments"}
 MAX_ATTEMPTS = 6
 LEASE = timedelta(minutes=5)
 

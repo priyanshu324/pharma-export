@@ -9,6 +9,9 @@ import { PageSkeleton } from "@/components/layout/PageSkeleton";
 import { Container } from "@/components/ui/Container";
 import { authRoutes } from "@/lib/auth/options";
 import { backendGet, requireUser } from "@/lib/auth/server";
+import { rfqSearch, readRefine, refineEntries } from "@/lib/ops/search";
+import { ExportLink, exportHref } from "@/components/admin/Manage";
+import { ListRefine } from "@/components/ops/ListRefine";
 import { formatDate } from "@/lib/portal/labels";
 import { adminTabs } from "@/lib/portal/server";
 import { quotationStatusLabels, rfqStatusLabels, rfqTones } from "@/lib/rfq/labels";
@@ -33,19 +36,22 @@ async function AdminRfqs({ searchParams }: { searchParams: PageProps<"/admin/rfq
   const status = (statuses as string[]).includes(pick(params.status)) ? (pick(params.status) as RfqStatus) : "";
   const assigned = ["me", "unassigned"].includes(pick(params.assigned)) ? pick(params.assigned) : "";
   const q = pick(params.q).slice(0, 100);
+  const refine = readRefine(params, rfqSearch);
+  const extra = refineEntries(refine);
   const page = Math.max(1, Math.min(1000, Number.parseInt(pick(params.page), 10) || 1));
 
   const query = new URLSearchParams({ page: String(page), page_size: "20" });
   if (status) query.set("status", status);
   if (assigned) query.set("assigned", assigned);
   if (q.trim()) query.set("q", q.trim());
+  for (const [k, v] of Object.entries(extra)) query.set(k, v);
   const data = await backendGet<AdminRfqList>(`/api/admin/rfqs?${query}`);
   if (!data) return null;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   const all = Object.values(data.status_counts).reduce((a, b) => a + (b ?? 0), 0);
 
   const href = (over: Record<string, string>) => {
-    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(assigned ? { assigned } : {}), ...(q ? { q } : {}), ...over });
+    const next = new URLSearchParams({ ...(status ? { status } : {}), ...(assigned ? { assigned } : {}), ...(q ? { q } : {}), ...extra, ...over });
     for (const [k, v] of [...next.entries()]) if (!v) next.delete(k);
     return next.toString() ? `${authRoutes.adminRfqs}?${next}` : authRoutes.adminRfqs;
   };
@@ -62,6 +68,12 @@ async function AdminRfqs({ searchParams }: { searchParams: PageProps<"/admin/rfq
         </p>
       </PortalHeader>
       <Container className="py-10 sm:py-14">
+        <div className="mb-4 flex justify-end">
+          <ExportLink me={me} module="rfqs" href={exportHref("/api/admin/exports/rfqs", { status, assigned, q, ...extra })} />
+        </div>
+        <div className="mb-5">
+          <ListRefine action={authRoutes.adminRfqs} spec={rfqSearch} refine={refine} keep={{ status, assigned, q }} />
+        </div>
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <nav aria-label="Filter by status" className="-mx-1 overflow-x-auto px-1 pb-1">
             <ul className="flex gap-1.5">
@@ -81,6 +93,7 @@ async function AdminRfqs({ searchParams }: { searchParams: PageProps<"/admin/rfq
           </nav>
           <form role="search" action={authRoutes.adminRfqs} className="flex w-full flex-wrap gap-2 xl:w-auto">
             {status ? <input type="hidden" name="status" value={status} /> : null}
+            {Object.entries(extra).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
             <label htmlFor="rfq-assigned" className="sr-only">Assignment</label>
             <select
               id="rfq-assigned"

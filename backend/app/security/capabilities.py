@@ -50,11 +50,14 @@ MODULE_ACTIONS: dict[str, dict[str, tuple[Permission, ...]]] = {
     # The export holds company contact data, so it needs the verification permission, not just the list.
     "buyers": {"view": (P.BUYERS_VIEW,), "approve": (P.BUYERS_VERIFY,), "archive": (P.BUYERS_SUSPEND,), "manage": (P.BUYERS_SUSPEND,),
                "export": (P.BUYERS_VERIFY,)},
-    "rfqs": {"view": (P.RFQS_VIEW,), "edit": (P.RFQS_MANAGE,), "approve": (P.RFQS_MANAGE,), "manage": (P.RFQS_ASSIGN,)},
+    # P7: exports go to the people who work the list (RFQ handlers; quotation preparers), not to every viewer.
+    "rfqs": {"view": (P.RFQS_VIEW,), "edit": (P.RFQS_MANAGE,), "approve": (P.RFQS_MANAGE,), "manage": (P.RFQS_ASSIGN,),
+             "export": (P.RFQS_MANAGE,)},
     # Quotations change only through revisions; approval is four-eyes (never your own) and needs quotations:approve.
     # Withdrawal ("archive") ends a sent, unanswered quotation with a reason; revisions and history are kept.
     "quotations": {"view": (P.RFQS_VIEW,), "create": (P.QUOTATIONS_PREPARE,), "edit": (P.QUOTATIONS_PREPARE,),
-                   "approve": (P.QUOTATIONS_APPROVE,), "archive": (P.QUOTATIONS_WITHDRAW,)},
+                   "approve": (P.QUOTATIONS_APPROVE,), "archive": (P.QUOTATIONS_WITHDRAW,),
+                   "export": (P.QUOTATIONS_PREPARE,)},
     # Orders are created from accepted quotations; each approval step belongs to one role; "archive" is cancellation.
     "orders": {"view": (P.ORDERS_VIEW,), "create": (P.ORDERS_CREATE,), "approve": _ORDER_STEPS, "archive": (P.ORDERS_CANCEL,),
                "export": (P.ORDERS_VIEW,)},

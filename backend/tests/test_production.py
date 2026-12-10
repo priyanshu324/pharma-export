@@ -49,7 +49,8 @@ def test_signed_in_writes_are_rate_limited_per_session(cs, settings):
 
 GOOD_PRODUCTION = {"environment": "production", "secret_key": "Zq8-random-ABCDEFGHIJKLMNOPQRSTUVWXYZx9",
                    "mongodb_uri": "mongodb+srv://app:pw@cluster0.example.mongodb.net/", "cookie_secure": True,
-                   "frontend_origin": "https://shop.example.com", "email_backend": "smtp", "email_from": "orders@shop.example.com"}
+                   "frontend_origin": "https://shop.example.com", "email_backend": "smtp", "email_from": "orders@shop.example.com",
+                   "malware_scan": "clamav"}
 
 
 @pytest.mark.parametrize("override, problem", [
@@ -101,3 +102,24 @@ def test_compliance_api_is_staff_only_and_changes_need_the_manage_permission(cs)
     assert sales.get("/api/admin/compliance/countries").status_code == 200  # sales may read why a quotation is blocked
     r = sales.post("/api/admin/compliance/countries/NP/review", json={"version": 1, "status": "verified", "note": "Trying to verify."})
     assert r.status_code == 403
+
+
+def test_production_refuses_a_standalone_server(h):
+    """P8: production needs transactions. The check runs against the test server's real topology, so the standalone
+    run proves the refusal and the replica-set run proves production starts (each topology covers one branch)."""
+    from app import audited
+
+    async def check(environment: str) -> str | None:
+        try:
+            await audited.ensure_production_topology(h.db, environment)
+        except audited.TopologyError as exc:
+            return str(exc)
+        return None
+
+    replica = h.run(audited.supports_transactions, h.db)
+    assert h.run(check, "development") is None and h.run(check, "test") is None  # both paths stay usable in development
+    refused = h.run(check, "production")
+    if replica:
+        assert refused is None
+    else:
+        assert refused and "standalone" in refused

@@ -42,7 +42,7 @@ async function Payments({ searchParams }: { searchParams: PageProps<"/admin/paym
   return (
     <AdminFrame me={me} section="payments" title="Payments and reconciliation">
       <div className="mb-5">
-        <ListToolbar description={<>Reconcile each payment against the bank statement. Verify it only with the bank&apos;s own reference; whoever recorded a payment cannot verify it.</>}
+        <ListToolbar description={<>Reconcile each payment against the bank statement. Verify it only with the bank&apos;s own reference; whoever recorded a payment cannot verify it. Balances owed after delivery are under <Link href={authRoutes.adminReceivables} className="font-semibold text-brand-800 hover:underline">Receivables</Link>.</>}
           actions={<ExportLink me={me} module="payments" href={exportHref("/api/admin/exports/payments", { status, ...searchEntries(filters) })} />} />
       </div>
       <div className="mb-5">

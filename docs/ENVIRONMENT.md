@@ -63,6 +63,7 @@ missing, `FRONTEND_ORIGIN` is not https, `SECRET_KEY` is the placeholder or not 
 | `DOCUMENT_RETENTION_YEARS` | `8` | Minimum retention of controlled documents (confirm against legal advice). |
 | `ELIGIBILITY_REVIEW_DAYS` | `365` | An approved product-country eligibility expires after this many days at most. |
 | `DOCUMENT_EXPIRY_WARNING_DAYS` | `60` | Documents expiring within this window are flagged. |
+| `RECEIVABLE_DUE_DAYS` | unset | Days after delivery by which the balance is due (1–365). **A business decision with no default**: unset, no balance is ever shown as overdue and no overdue digest is sent (P7). |
 
 ### Operations
 

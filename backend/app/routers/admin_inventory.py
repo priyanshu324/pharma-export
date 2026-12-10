@@ -10,12 +10,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .. import accounts, audit, inventory
+from .. import accounts, audit, batch_corrections, inventory
 from ..catalogue import today
 from ..deps import Auth, DbDep, csrf_protect, require_permission
 from ..domain import MOVEMENT_TYPES, BatchStatus, QualityStatus
 from ..errors import ApiError
-from ..models import AdjustIn, BatchCreateIn, LocationIn, QualityIn, ReasonIn, ReceiveIn, ReleaseIn, ReserveIn, TransferIn, WarehouseIn
+from ..models import AdjustIn, BatchCorrectionIn, BatchCreateIn, DecisionNoteIn, LocationIn, QualityIn, ReasonIn, ReceiveIn, ReleaseIn, ReserveIn, TransferIn, WarehouseIn
 from ..orders import as_datetime
 from ..security.rbac import Permission
 
@@ -410,6 +410,51 @@ async def _status_change(db, request: Request, auth: Auth, b: dict[str, Any], se
     await audit.record(db, action, request=request, actor=auth.user, target_type="batch", target_id=b["_id"], note=note,
                        **{f"{k}_from": b.get(k) for k in set_fields if k in {"status", "quality_status"}},
                        **{f"{k}_to": v for k, v in set_fields.items() if k in {"status", "quality_status"}})
+
+
+# ---------------------------------------------------------------- P7: controlled correction of batch details
+
+async def _names(db, ids: set) -> dict[ObjectId, str]:
+    ids = {i for i in ids if i is not None}
+    return {u["_id"]: u["full_name"] async for u in db.users.find({"_id": {"$in": list(ids)}}, {"full_name": 1})} if ids else {}
+
+
+@router.get("/batches/{batch_id}/corrections")
+async def list_batch_corrections(batch_id: str, db: DbDep, auth: View) -> dict:
+    rows = [c async for c in db.batch_corrections.find({"batch_id": _oid(batch_id, "Batch")}).sort("created_at", -1)]
+    names = await _names(db, {c["requested_by"] for c in rows} | {c.get("decided_by") for c in rows})
+    return {"items": [batch_corrections.view(c, names) for c in rows], "me": str(auth.user["_id"]),
+            "can_request": Permission.INVENTORY_MANAGE in auth.permissions, "can_decide": Permission.INVENTORY_RELEASE in auth.permissions}
+
+
+@router.post("/batches/{batch_id}/corrections", status_code=201)
+async def request_batch_correction(batch_id: str, body: BatchCorrectionIn, request: Request, db: DbDep, auth: Manage) -> dict:
+    b = await db.batches.find_one({"_id": _oid(batch_id, "Batch")})
+    if b is None:
+        raise ApiError(404, "not_found", "Batch not found.")
+    c = await batch_corrections.request(db, b, {"batch_number": body.batch_number, "manufacturing_date": body.manufacturing_date,
+                                                "expiry_date": body.expiry_date}, reason=body.reason, actor=auth.user, req=request)
+    return {"correction": batch_corrections.view(c, {auth.user["_id"]: auth.user["full_name"]})}
+
+
+async def _correction(db, correction_id: str) -> dict[str, Any]:
+    c = await db.batch_corrections.find_one({"_id": _oid(correction_id, "Correction")})
+    if c is None:
+        raise ApiError(404, "not_found", "Correction not found.")
+    return c
+
+
+@router.post("/batch-corrections/{correction_id}/decision")
+async def decide_batch_correction(correction_id: str, body: DecisionNoteIn, request: Request, db: DbDep, auth: Release) -> dict:
+    c = await batch_corrections.decide(db, await _correction(db, correction_id), approve=body.decision == "approve", note=body.note,
+                                       actor=auth.user, req=request)
+    return {"correction": batch_corrections.view(c, await _names(db, {c["requested_by"], c.get("decided_by")}))}
+
+
+@router.post("/batch-corrections/{correction_id}/cancel")
+async def cancel_batch_correction(correction_id: str, body: ReasonIn, request: Request, db: DbDep, auth: Manage) -> dict:
+    c = await batch_corrections.cancel(db, await _correction(db, correction_id), reason=body.reason, actor=auth.user, req=request)
+    return {"correction": batch_corrections.view(c, await _names(db, {c["requested_by"]}))}
 
 
 @router.post("/batches/{batch_id}/quality")

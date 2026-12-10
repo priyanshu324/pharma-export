@@ -71,3 +71,63 @@ export function searchQuery(f: SearchFilters, extra: Record<string, string | num
   for (const [k, v] of Object.entries(extra)) if (v !== "" && v !== undefined) all[k] = String(v);
   return new URLSearchParams(all).toString();
 }
+
+/* ---------------------------------------------------------------- P7: date range and sort on the other lists
+ * Mirrors BuyerSort/BuyerDateField (admin.py), RfqSort/RfqDateField and QuotationSort/QuotationDateField (admin_rfqs.py),
+ * OrderSort/OrderDateField (admin_orders.py). The first option of each is the backend default. */
+
+export const buyerSearch: SearchSpec = {
+  dateFields: [{ value: "submitted", label: "Date submitted" }, { value: "created", label: "Date registered" }],
+  sorts: [
+    { value: "submitted", label: "Newest submitted" },
+    { value: "oldest", label: "Oldest submitted" },
+    { value: "name", label: "Company name, A to Z" },
+  ],
+};
+
+export const rfqSearch: SearchSpec = {
+  dateFields: [{ value: "submitted", label: "Date submitted" }, { value: "updated", label: "Last updated" }],
+  sorts: [
+    { value: "submitted", label: "Newest submitted" },
+    { value: "oldest", label: "Oldest submitted" },
+    { value: "updated", label: "Recently updated" },
+  ],
+};
+
+export const quotationSearch: SearchSpec = {
+  dateFields: [{ value: "updated", label: "Last updated" }, { value: "created", label: "Date created" }, { value: "valid_until", label: "Valid until" }],
+  sorts: [
+    { value: "updated", label: "Recently updated" },
+    { value: "created", label: "Newest created" },
+    { value: "valid_until", label: "Expiring first" },
+  ],
+};
+
+export const orderSearch: SearchSpec = {
+  dateFields: [{ value: "created", label: "Date created" }, { value: "updated", label: "Last updated" }],
+  sorts: [
+    { value: "updated", label: "Recently updated" },
+    { value: "created", label: "Newest created" },
+    { value: "oldest", label: "Oldest created" },
+  ],
+};
+
+export type Refine = Pick<SearchFilters, "date_field" | "from" | "to" | "sort">;
+
+/** The date range and sort from the page's URL, cleaned like readSearch. */
+export function readRefine(params: Params, spec: SearchSpec): Refine {
+  const f = readSearch(params, spec);
+  return { date_field: f.date_field, from: f.from, to: f.to, sort: f.sort };
+}
+
+/** The set values as key/value pairs for the backend, pager, status chips and export (the date field only with a range). */
+export function refineEntries(r: Refine): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (r.from || r.to) {
+    if (r.date_field) out.date_field = r.date_field;
+    if (r.from) out.from = r.from;
+    if (r.to) out.to = r.to;
+  }
+  if (r.sort) out.sort = r.sort;
+  return out;
+}

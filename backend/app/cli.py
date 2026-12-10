@@ -141,6 +141,9 @@ async def _maintenance() -> None:
     client = connect(settings.mongodb_uri)
     try:
         db = client[settings.mongodb_db]
+        from . import audited as _audited
+
+        await _audited.ensure_production_topology(db, settings.environment)  # P8: never run production on standalone
         expired_quotes = 0
         while (n := await quotations.expire_due(db)):
             expired_quotes += n
@@ -152,6 +155,11 @@ async def _maintenance() -> None:
         recovered = await audited.recover_all(db)
         ran = await followups.run_due(db, settings)
         print(f"Audit recovery: {recovered}; follow-ups: {ran}.")
+        from . import receivables
+
+        digest = await receivables.staff_digest(db, settings)
+        print(f"Receivables: overdue summary sent to {digest} finance user(s)." if digest else
+              "Receivables: no overdue summary (none overdue, already sent today, or RECEIVABLE_DUE_DAYS not set).")
     finally:
         await client.close()
 
@@ -268,6 +276,52 @@ def _print_payment_evidence(doc: dict, live: dict) -> None:
               f"({s['schedule']['balance_status']})")
 
 
+async def _backup_manifest(out: str) -> None:
+    """Manifest (counts, content hashes, index names) of the configured database: keep it with the backup archive."""
+    from . import backup_verify
+
+    settings = get_settings()
+    client = connect(settings.mongodb_uri)
+    try:
+        text = backup_verify.dumps(await backup_verify.manifest(client[settings.mongodb_db]))
+    finally:
+        await client.close()
+    if out == "-":
+        print(text)
+    else:
+        with open(out, "x", encoding="utf-8") as fh:  # never overwrite an earlier manifest
+            print(text, file=fh)
+        print(f"Manifest written: {out}")
+
+
+async def _verify_restore(manifest_path: str, database: str) -> int:
+    """Compare a restored copy with the backup's manifest. Read-only; refuses the live database."""
+    import json
+
+    from . import backup_verify
+
+    settings = get_settings()
+    with open(manifest_path, encoding="utf-8") as fh:
+        expected = json.load(fh)
+    client = connect(settings.mongodb_uri)
+    try:
+        problems = await backup_verify.verify(client[database], expected, live_db_name=settings.mongodb_db)
+    except backup_verify.RestoreTargetError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        await client.close()
+    total = sum(c["count"] for c in expected["collections"].values())
+    if problems:
+        print(f"Restore verification FAILED for '{database}' against the backup of '{expected['database']}' ({expected['taken_at']}):")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print(f"Restore verified: '{database}' matches the backup of '{expected['database']}' taken {expected['taken_at']} "
+          f"({len(expected['collections'])} collections, {total} documents, identical content and indexes).")
+    return 0
+
+
 def read_password_line(stream) -> str:
     """One line from stdin, without the line ending or the byte-order mark that
     Windows PowerShell 5.1 adds when piping text into a program."""
@@ -291,6 +345,13 @@ def main() -> None:
     migrate.add_argument("--actor-email", help="Active super administrator responsible for the migration (with --apply)")
     migrate.add_argument("--reason", help="Why the migration is run; stored in the audit log (with --apply)")
     migrate.add_argument("--fingerprint", help="Fingerprint printed by the reviewed dry run (with --apply)")
+    role = sub.add_parser("db-role", help="Print the least-privilege createRole command for the API's database user (audit log append-only)")
+    role.add_argument("--db", help="Database name (default: MONGODB_DB)")
+    bm = sub.add_parser("backup-manifest", help="Counts, content hashes and indexes of the database, to keep with a backup (read-only)")
+    bm.add_argument("--out", required=True, help="File to create (never overwritten), or - for standard output")
+    vr = sub.add_parser("verify-restore", help="Check a restored copy against a backup manifest (read-only; refuses the live database)")
+    vr.add_argument("--manifest", required=True)
+    vr.add_argument("--db", required=True, help="Name of the separately restored database, never the live one")
     staff = sub.add_parser("create-staff", help="Create a staff account (use super_admin for the first one)")
     staff.add_argument("--email", required=True)
     staff.add_argument("--name", required=True)
@@ -315,6 +376,18 @@ def main() -> None:
     if args.command == "maintenance":
         asyncio.run(_maintenance())
         return
+    if args.command == "db-role":
+        import json
+
+        from . import db_roles
+
+        print(json.dumps(db_roles.create_role_command(args.db or get_settings().mongodb_db), indent=2))
+        return
+    if args.command == "backup-manifest":
+        asyncio.run(_backup_manifest(args.out))
+        return
+    if args.command == "verify-restore":
+        sys.exit(asyncio.run(_verify_restore(args.manifest, args.db)))
     if args.command == "migrate-legacy-orders":
         asyncio.run(_migrate_legacy_orders(args.apply, args.actor_email, args.reason, args.fingerprint))
         return

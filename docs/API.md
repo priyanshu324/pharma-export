@@ -302,6 +302,81 @@ in the request by design), RFQ receipt and RFQ decisions, and quotation chat mes
 `denied`, with the path and the missing permissions). After 30 refusals in 10 minutes the same account receives `429
 rate_limited` (bounding the audit volume one account can cause). Refused reads are not recorded.
 
+## Schedule amendments, receivables, privileged accounts and corrections (P7)
+
+The endpoints below are listed here and not repeated in the per-router tables further down.
+
+**Payment-schedule amendments** (finance: `orders:view` + `orders:review_finance`). An order's accepted payment
+schedule changes only through an amendment: a finance user proposes the new plan with the reason and the buyer's
+written agreement; a *different* finance user approves or rejects it. Only before dispatch (pending approval,
+approved, in fulfilment) and only for orders that carry a structured schedule (legacy orders: `409 legacy_order`). One
+open amendment per order (`409 amendment_pending`). On approval the order's `payment_schedule` is replaced in one
+audited change (`order.payment_schedule_amended`) guarded by the schedule's `set_at`; the previous schedule is pushed to
+`payment_schedule_history`. If the order changed meanwhile the amendment ends as `failed` (`409 amendment_stale`) and
+nothing changes. The buyer receives a notice.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/admin/orders/{id}/schedule-amendments` | | `{items, revisions, can_request, can_decide, me}` |
+| POST | `/api/admin/orders/{id}/schedule-amendments` | `{plan: {policy, basis, advance_percent?, advance_amount?}, reason, buyer_agreement}` | `201`. `422` for the same plan or an invalid one. |
+| POST | `/api/admin/schedule-amendments/{id}/decision` | `{decision: approve\|reject, note}` | `403 four_eyes` for the requester (audited `order.payment_schedule_amendment_refused`). |
+| POST | `/api/admin/schedule-amendments/{id}/cancel` | `{reason}` | Requester only, while requested. |
+
+**Receivables after delivery** (`payments:view`). The balance still owed on delivered orders, from verified payments
+net of refunds paid out; pending payments do not count. Statuses: `outstanding`, `partial`, `paid`, and `overdue` only
+when `RECEIVABLE_DUE_DAYS` is configured (no default: the due period is a business decision; unset, nothing is ever
+shown as overdue and the response says `due_period_configured: false`).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/admin/receivables?status=&q=&format=csv` | `{items, counts, totals (per currency), due_days, due_period_configured, can_remind}`; CSV with formula escaping. |
+| POST | `/api/admin/orders/{id}/balance-reminder` | `payments:verify`; `{note?}`. Delivered orders with a balance only; one reminder per order per 24 hours (`429 reminder_recent`, atomic). Audited `order.balance_reminder_sent`; the buyer gets a durable notice and email. |
+
+`python -m app.cli maintenance` also sends finance a daily digest of overdue balances when a due period is configured.
+
+**Privileged staff accounts** (super admins). Inviting a super admin, or changing a staff member's role to super admin,
+no longer takes effect at once: it creates a request (`202 {approval_required: true, request}`) that a *second* super
+admin approves or rejects within 7 days. Other roles are unaffected.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/admin/staff/privileged-requests?status=` | `{items, can_decide, me}` |
+| POST | `/api/admin/staff/privileged-requests/{id}/decision` | `{decision, note}`. `403 four_eyes` for the requester (audited); `409 request_expired` after 7 days. Approval creates the invitation or applies the role change; audited `staff.privileged_approved` / `staff.privileged_rejected`. |
+| POST | `/api/admin/staff/privileged-requests/{id}/cancel` | Requester only. |
+| GET | `/api/admin/staff/access-review?format=csv` | Every staff account with its role, MFA, last sign-in and flags (no MFA; no sign-in for 90 days; expired invitation). |
+| POST | `/api/admin/staff/access-review` | `{note}`: records that the periodic review was done (`staff.access_reviewed`). |
+
+**Batch detail correction** (`inventory:manage` asks, `inventory:release` decides, never the requester). Corrects the
+batch number, manufacturing date or expiry date, only while the batch is in quarantine, nothing is reserved and it has
+never been allocated to an order or a shipment (`409 not_quarantined`, `reserved_stock`, `batch_in_use`). Quantities are
+never corrected here. Approval applies the change guarded by the values the request was based on (`409
+correction_stale` otherwise) and audits `batch.details_corrected` with before and after.
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/api/admin/batches/{id}/corrections` | `{items, me, can_request, can_decide}` |
+| POST | `/api/admin/batches/{id}/corrections` | `{batch_number?, manufacturing_date?, expiry_date?, reason}` → `201` |
+| POST | `/api/admin/batch-corrections/{id}/decision` | `{decision: approve\|reject, note}` |
+| POST | `/api/admin/batch-corrections/{id}/cancel` | `{reason}` (requester only) |
+
+**Buyer company correction** (`buyers:verify`): `POST /api/admin/buyers/{id}/correct` with any of `legal_name`,
+`address`, `registration_number`, `tax_id`, `importer_licence_number`, `importer_licence_authority`,
+`importer_licence_expiry`, `clear: ["tax_id" | "importer_licence"]` and a `reason`. Empty (`null`) fields are left
+unchanged; removing a tax ID or licence must be asked for in `clear`. Pending, information-requested and approved
+companies only (`409 not_correctable`). A change to the legal name, registration number or importer licence sends an
+approved company back to `pending` review (`returned_to_review: true`). Audited `buyer.details_corrected` with before
+and after, together with the buyer's notice. Orders and quotations keep the snapshot they were made with.
+
+**List search.** `GET /api/admin/buyers`, `/rfqs`, `/quotations` and `/orders` accept `date_field`, `from`, `to` (whole
+UTC days, inclusive; a reversed range is `422`) and `sort`:
+
+| List | `date_field` (first is the default) | `sort` (first is the default) |
+|---|---|---|
+| buyers | `submitted`, `created` | `submitted`, `oldest`, `name` |
+| rfqs | `submitted`, `updated` | `submitted`, `oldest`, `updated` |
+| quotations | `updated`, `created`, `valid_until` | `updated`, `created`, `valid_until` |
+| orders | `created`, `updated` | `updated`, `created`, `oldest` |
+
 ## Rate limits
 
 Sign-in (per IP and per email), registration, email resend, password reset and token use have
@@ -433,14 +508,16 @@ Requires `audit:view` (compliance and super administrators). There are no create
 | GET | `/api/admin/audit-logs/export` | CSV of up to 5,000 matching events; the export is itself audited; 10 per hour per user |
 | GET | `/api/admin/audit-logs/{event_id}` | One event with before/after values, metadata, reason, user agent, affected-record label and other events of the same request |
 
-### admin-exports (7)
+### admin-exports (9)
 | Method | Path | Summary |
 |---|---|---|
-| GET | `/api/admin/exports/buyers` | Buyers CSV (`buyers:verify`; filters `status`, `q`) |
+| GET | `/api/admin/exports/buyers` | Buyers CSV (`buyers:verify`; the list's search: `status`, `q`, `date_field`, `from`, `to`, `sort`) |
+| GET | `/api/admin/exports/rfqs` | RFQs CSV (`rfqs:manage`; `status`, `assigned`, `q`, `date_field`, `from`, `to`, `sort`) (P7) |
+| GET | `/api/admin/exports/quotations` | Quotations CSV (`quotations:prepare`; `status`, `q`, `date_field`, `from`, `to`, `sort`) (P7) |
 | GET | `/api/admin/exports/products` | Products CSV (`products:manage` or `inventory:view`; `status`, `q`) |
 | GET | `/api/admin/exports/manufacturers` | Manufacturers CSV (`manufacturers:view` or `products:manage`; `status`, `verification`, `q`) |
 | GET | `/api/admin/exports/inventory` | Batches CSV (`inventory:view`; `status`, `quality`, `q`, `in_stock`) |
-| GET | `/api/admin/exports/orders` | Orders CSV (`orders:view`; `status`, `q`) |
+| GET | `/api/admin/exports/orders` | Orders CSV (`orders:view`; `status`, `q`, `date_field`, `from`, `to`, `sort`) |
 | GET | `/api/admin/exports/payments` | Payments CSV (`payments:record`; the payment list's search: `status`, `q`, `order`, `buyer`, `date_field`, `from`, `to`, `sort`) |
 | GET | `/api/admin/exports/shipments` | Shipments CSV (`shipments:view`; the shipment list's search: `status`, `q`, `order`, `buyer`, `date_field`, `from`, `to`, `sort`) |
 

@@ -7,6 +7,7 @@ import { DetailList, Panel } from "@/components/account/PortalHeader";
 import { ApiForm } from "@/components/admin/ApiForm";
 import { AdminFrame, SimpleTable } from "@/components/admin/Kit";
 import { PageSkeleton } from "@/components/layout/PageSkeleton";
+import { BatchCorrectionsPanel, type BatchCorrectionList } from "@/components/ops/BatchCorrections";
 import { StatusPill, Timeline } from "@/components/rfq/Display";
 import { Notice } from "@/components/ui/Notice";
 import { authRoutes } from "@/lib/auth/options";
@@ -54,6 +55,7 @@ async function BatchView({ params }: { params: PageProps<"/admin/inventory/[id]"
   const held = b.stock.filter((s) => s.on_hand > 0).map((s) => ({ value: s.location_id, label: `${s.location} (${s.available} free)` }));
   const allocatable = allLocations.filter((l) => !["quarantine", "dispatch"].includes(l.type));
   const unit = b.unit;
+  const corrections = await backendGet<BatchCorrectionList>(`/api/admin/batches/${encodeURIComponent(b.id)}/corrections`);
   return (
     <AdminFrame me={me} section="inventory" eyebrow={`${b.product.name} ${b.product.strength}`} title={`Batch ${b.batch_number}`}
       header={<div className="mt-4 flex flex-wrap items-center gap-3 text-sm"><StatusPill label={batchStatusLabels[b.status]} tone={batchTone(b.status)} /><span className="text-muted">{qualityLabels[b.quality_status ?? ""] ?? ""} · expires {formatDate(b.expiry_date)}</span></div>}>
@@ -145,6 +147,10 @@ async function BatchView({ params }: { params: PageProps<"/admin/inventory/[id]"
               ["Quality note", b.quality_note],
             ]} />
           </Panel>
+          {corrections ? (
+            <BatchCorrectionsPanel batchId={b.id} data={corrections}
+              eligible={b.status === "quarantine" && b.stock.every((s) => s.reserved === 0)} />
+          ) : null}
           <Panel title="Active reservations" id="reservations">
             {b.reservations.length ? (
               <ul className="space-y-3 text-sm">

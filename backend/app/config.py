@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     email_verification_hours: int = 48
     password_reset_minutes: int = 60
     staff_invite_hours: int = 48
+    # P7: days after delivery by which the balance is due. A commercial decision not yet made: no default. While unset,
+    # no balance is ever reported as overdue (app/receivables.py).
+    receivable_due_days: int | None = Field(default=None, ge=1, le=365)
 
     # Email delivery. "console" logs messages (and keeps a dev outbox); never use it in production.
     email_backend: Literal["console", "smtp"] = "console"
@@ -77,6 +80,11 @@ class Settings(BaseSettings):
     write_rate_limit: int = 300
 
     max_upload_bytes: int = 10 * 1024 * 1024
+    # P8: malware scanning of every upload by a ClamAV daemon (app/malware.py). Production refuses "off".
+    malware_scan: Literal["off", "clamav"] = "off"
+    clamav_host: str = "127.0.0.1"
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+    clamav_timeout_seconds: float = Field(default=30, gt=0, le=300)
     max_documents_per_request: int = 6
     max_documents_per_organization: int = 30
     # Controlled documents are kept at least this long after upload (company policy; confirm with legal advice).
@@ -113,6 +121,8 @@ class Settings(BaseSettings):
                 problems.append("SECRET_KEY must be a long random value (python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
             if self.staff_mfa_required is False:
                 problems.append("STAFF_MFA_REQUIRED cannot be false in production")
+            if self.malware_scan != "clamav":
+                problems.append("MALWARE_SCAN must be clamav (every upload is scanned before it is stored)")
             if self.mongodb_uri.startswith("mongodb://127.0.0.1") or self.mongodb_uri.startswith("mongodb://localhost"):
                 problems.append("MONGODB_URI must point at the production cluster (e.g. MongoDB Atlas), not localhost")
             if problems:

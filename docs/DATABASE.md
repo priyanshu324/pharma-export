@@ -236,3 +236,23 @@ document is rewritten.
   `organizations`, `product_eligibility`, `controlled_documents` or `batches`.
 - **`stock_movements`**: adjustments carry `audit_id`.
 - Rollback after a failed audit write removes counters the change created (it no longer leaves a `0` behind).
+
+## Schedule amendments, receivables, privileged accounts and corrections (P7)
+
+- **`schedule_amendments`** (new): `order_id`, `status` (requested, approving, approved, rejected, cancelled, failed),
+  `proposed` and `previous` schedules, `base_set_at` (the `payment_schedule.set_at` the request was based on), `reason`,
+  `buyer_agreement`, `requested_by/at`, `decided_by/at`, `decision_note`, `failure`, `history[]`. Unique partial index
+  `one_open_per_order` (status requested or approving). Never deleted.
+- **`orders`**: `payment_schedule.source` may be `amendment` (with `amendment_id`); `payment_schedule_history[]` keeps
+  every replaced schedule with `replaced_at` and `replaced_by_amendment`; `balance_reminders[]` `{at, by, note}`.
+  `order.payment_schedule_amended` is an L4-covered change (marker, rollback, recovery like the other order changes).
+- **`privileged_requests`** (new): super-admin invitations and elevations awaiting a second super admin; `kind`, `key`
+  (email or user id), `role`, `status` (pending, approved, rejected, cancelled, failed; a request older than `expires_at` can no longer be decided), requester, decision.
+  Unique partial index `one_pending_per_account`. **`access_reviews`** (new): `reviewed_by`, `note`, `staff` and `flagged` counts, `snapshot` of the accounts reviewed, `created_at`.
+- **`batch_corrections`** (new): `batch_id`, `product_id`, `status`, `before`, `after`, `reason`, requester, decision,
+  `failure`, `history[]`. Unique partial index `one_open_per_batch`. The batch itself is changed by a guarded update
+  matching the `before` values; an audit write failure restores them.
+- **`organizations`**: `buyer.details_corrected` is L4-covered; a material correction sets `verification.status` back to
+  `pending` and pushes a `verification.history` entry.
+- **`maintenance_marks`** (new): `{_id: "<task>:<day>", at}`, so the daily receivables digest runs once per day.
+- No migration is needed: every new field is optional and the new collections start empty.
