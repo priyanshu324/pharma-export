@@ -1,0 +1,48 @@
+#cloud-config
+# Oracle Cloud Always Free Ampere A1 VM (Canonical Ubuntu 24.04, aarch64). Paste into "Show advanced options ->
+# Management -> Paste cloud-init script" when creating the instance. Contains no secrets; the SSH key is the one you
+# give in the console's "Add SSH keys" section (Oracle installs it for the default "ubuntu" user).
+#
+# It installs Docker (Ubuntu's arm64 packages), age (backup encryption) and automatic security updates, hardens SSH
+# (keys only, no root), adds a 4 GB swap file as a safety margin for image builds, rotates container logs and creates
+# /srv/pharma. It does NOT enable ufw: Oracle's Ubuntu images ship their own iptables rules (only SSH accepted on
+# INPUT), and Docker's published ports (80 and 443, Caddy only) go through Docker's own forwarding rules. The cloud
+# firewall (the subnet's security list) is the outer perimeter: see docs/ORACLE_CLOUD_DEPLOYMENT.md.
+
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - age
+  - unattended-upgrades
+  - fail2ban
+  - curl
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-hardening.conf
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/apt/apt.conf.d/51pharma-unattended
+    content: |
+      // Security updates install automatically; reboots stay manual (a planned monthly window, see the guide).
+      Unattended-Upgrade::Automatic-Reboot "false";
+  - path: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "5"}, "live-restore": true}
+
+runcmd:
+  - [sh, -c, 'test -f /swapfile || (fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab)']
+  - [sh, -c, 'echo "vm.swappiness=10" > /etc/sysctl.d/90-pharma.conf && sysctl --system']
+  - [usermod, -aG, docker, ubuntu]
+  - [systemctl, enable, --now, docker, fail2ban, unattended-upgrades]
+  - [systemctl, restart, docker]
+  - [sh, -c, 'systemctl reload ssh || systemctl reload sshd']
+  - [install, -d, -o, ubuntu, -g, ubuntu, -m, "750", /srv/pharma]

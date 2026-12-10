@@ -68,6 +68,7 @@ API reference in development: http://127.0.0.1:8000/api/docs (disabled in produc
 | [docs/HANDOVER.md](docs/HANDOVER.md) | **Start here**: project handover, status, what is left before production |
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Every environment variable, website and API |
 | [docs/DEPLOYMENT_PLAN.md](docs/DEPLOYMENT_PLAN.md) | Hosting choice, architecture, cost estimate and rollout stages (awaiting approval) |
+| [docs/ORACLE_CLOUD_DEPLOYMENT.md](docs/ORACLE_CLOUD_DEPLOYMENT.md) | Oracle Cloud Always Free deployment: VM, Docker Compose overlay, self-hosted MongoDB replica set, scripts, backups, costs |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Production deployment, Atlas, domain, HTTPS, backups, monitoring |
 | [docs/MONITORING.md](docs/MONITORING.md) | Health checks, alerts, system check, incident response |
 | [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) | Backups, restore into a separate database, verification, rehearsal record |

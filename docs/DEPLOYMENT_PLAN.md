@@ -3,7 +3,8 @@
 Date: 10 December 2026. Status: **awaiting go-ahead.** No infrastructure has been created, nothing has been
 paid for, the code has not left this machine, and no email has been sent.
 
-**The owner has chosen free hosting.** Section 0 is the free plan. Sections 1–7 remain the paid reference
+**The owner has chosen free hosting:** Oracle Cloud Always Free in India with MongoDB self-hosted on the same VM
+(option F2 below). The implementation is [ORACLE_CLOUD_DEPLOYMENT.md](ORACLE_CLOUD_DEPLOYMENT.md). Section 0 is the free plan. Sections 1–7 remain the paid reference
 plan and the upgrade path.
 
 This plan selects the hosting for the platform as it is built. The operational detail is in
