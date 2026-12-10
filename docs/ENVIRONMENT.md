@@ -10,6 +10,7 @@ secret, and it reaches the API through a same-origin rewrite.
 |---|---|---|---|
 | `BACKEND_URL` | yes | **both** | Where the website forwards `/api/*` and makes server-side API calls, e.g. `http://api:8000`. Rewrites are compiled at build time, so set it as a build argument too. Never exposed to browsers. |
 | `NEXT_PUBLIC_SITE_URL` | yes | build | Canonical public origin (`https://www.example.com`) for metadata, Open Graph, sitemap and robots. Public by design. |
+| `BACKEND_PROXY_SECRET` | only when the website and API are hosted apart (Vercel) | run | The origin-lock secret: the same value as the API's `PROXY_SHARED_SECRET`. Vercel adds it to every proxied `/api/*` request (see `vercel.json`) and server-side API calls send it. Store it as a **sensitive** Vercel variable; never prefix it with `NEXT_PUBLIC_`. See [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md). |
 | `NODE_ENV` | set by Next | — | `production` enables HSTS and drops `'unsafe-eval'` / websocket sources from the CSP. |
 
 ## API (FastAPI)
@@ -34,6 +35,8 @@ missing, `FRONTEND_ORIGIN` is not https, `SECRET_KEY` is the placeholder or not 
 | `EXTRA_ALLOWED_ORIGINS` | `[]` | JSON list of further origins allowed to write (rarely needed). |
 | `COOKIE_SECURE` | `false` | `true` in production: `Secure` cookies with the `__Host-` prefix. |
 | `TRUSTED_PROXIES` | `["127.0.0.1","::1"]` | JSON list of addresses or CIDR ranges allowed to set `X-Forwarded-For` (the website server). Containers: include the network range, e.g. `172.16.0.0/12`. |
+| `PROXY_SHARED_SECRET` | unset | Origin lock for a website hosted apart from the API (Vercel). When set, every request except `/api/health*` must carry it in `X-Origin-Secret`, or is refused with 403 `origin_required`. At least 32 characters, random. Unset in the same-origin Docker Compose deployment. |
+| `PROXY_CLIENT_IP_HEADER` | unset | With the origin lock on: the header in which the website's proxy passes the visitor's address (Vercel: `x-vercel-forwarded-for`). Read only from requests carrying the secret, so per-visitor sign-in and registration limits keep working. Refused without `PROXY_SHARED_SECRET`. |
 | `BRAND_NAME` | `YOUR BRAND` | Name used in emails. |
 
 ### Email

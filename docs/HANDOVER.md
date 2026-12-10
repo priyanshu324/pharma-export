@@ -9,7 +9,8 @@ production launch.
 | Category | Status |
 |---|---|
 | Development roadmap | **Closed.** All planned engineering work is implemented, tested and committed. |
-| Staging/UAT readiness | **Ready to deploy to staging.** The steps are in [DEPLOYMENT.md](DEPLOYMENT.md) §§1–5, followed by the checklist in §12. |
+| Deployment direction | **Website on Vercel, API, worker and malware scanner on a separate container host, MongoDB Atlas** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)). The repository is prepared, with an origin lock that is off by default and tested. **No infrastructure has been created.** The backend host and its monthly cost await your approval (VERCEL_DEPLOYMENT.md §12). The earlier free-VM preparation was abandoned and removed (it remains in git history). |
+| Staging/UAT readiness | **Ready to deploy to staging once the host is approved.** The steps are in [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) §10, followed by the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §12. |
 | Production readiness | **Not yet.** It needs the external items in section 6 and explicit written authorization. |
 | Production deployment and customer communication | **Not done.** Neither has been authorized. |
 
@@ -97,6 +98,21 @@ A website for a pharmaceutical exporter, with three parts:
 | Database role rehearsal (auth-enabled MongoDB) | 13 of 13 checks passed. The audit log is insert-only. |
 | Development database | Business data is byte-identical to the P5-A snapshot. SO-2026-00001 is unchanged (advance 2,550.88, balance 1,093.24). Test runs added only sign-in and read-only export audit records. |
 
+**Re-run after the Vercel preparation (10 Dec 2026)**, the same suites on the same machine:
+
+| Check | Result |
+|---|---|
+| Backend tests, standalone | 668 passed, 2 skipped, 0 failed: the 651 above plus 17 origin-lock tests |
+| Backend tests, replica set | 633 passed, 37 skipped, 0 failed |
+| TypeScript, ESLint and UI tests | 0 errors; 8 of 8 UI tests passed |
+| Clean `next build` | Succeeded. The client bundle contains no reference to the proxy secret. |
+| `vercel.json` | Valid against Vercel's published schema |
+| E2E smoke test, and Playwright + axe, against the production build | 78 passed; 72 passed |
+| Development database | Business data hash and database list unchanged |
+
+Behaviour on Vercel itself (the transform header, upload body size, `x-vercel-forwarded-for`) can only be
+verified on staging ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) §10).
+
 **Not verified on the development machine**, because the tools are not available there:
 
 - the Docker Compose stack;
@@ -129,12 +145,16 @@ is decided.
 - The real catalogue, manufacturers and stock, entered through the back office. Demo data is never
   loaded in production.
 
-**Infrastructure** ([DEPLOYMENT.md](DEPLOYMENT.md))
+**Infrastructure** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md), [DEPLOYMENT.md](DEPLOYMENT.md)). None of it exists yet.
 
-- A company git remote and CI that runs the suites in section 5.
-- An Atlas dedicated cluster (M10 or larger) with point-in-time recovery, the `pharmaApp` role user, a
-  separate schema user and an IP allow-list.
-- A host with Docker, a domain, DNS (A/AAAA, CAA, SPF, DKIM, DMARC) and transactional SMTP.
+- **Your decision first:** the backend host and its monthly cost (VERCEL_DEPLOYMENT.md §12).
+- A private company git remote (nothing is pushed without approval) and CI that runs the suites in section 5.
+- A Vercel project (Pro for production) with per-environment variables, a fixed staging alias and
+  protected previews.
+- The backend services (API, private clamd, maintenance every 30 minutes) with the origin lock on.
+- Atlas: Free (M0) for staging only. For production, a dedicated cluster (M10 or larger) with point-in-time
+  recovery, the `pharmaApp` custom-role user, a separate schema user and an IP access list.
+- A domain, DNS (CAA, SPF, DKIM, DMARC) and transactional SMTP.
 - Sentry and an uptime monitor on `/api/health/ready` and `/api/health/worker`.
 - Secrets generated and stored in the company password manager.
 
@@ -177,6 +197,7 @@ Each of these needs the owner's approval; none was done automatically.
 
 | Need | Document |
 |---|---|
+| Deployment direction, hosting comparison and costs, staging process | [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) |
 | Deploy, update or roll back; staging/UAT checklist | [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Alerts, health checks, incidents | [MONITORING.md](MONITORING.md) |
 | Backups and restore | [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md) |

@@ -40,7 +40,14 @@ const nextConfig: NextConfig = {
   output: "standalone",
   images: { formats: ["image/avif", "image/webp"], minimumCacheTTL: 60 * 60 * 24 * 30 },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      // On Vercel, never cache proxied API responses at the CDN: they are private to the signed-in user.
+      // (The API also sends Cache-Control: no-store on every response.) VERCEL is set only by Vercel builds.
+      ...(process.env.VERCEL
+        ? [{ source: "/api/:path*", headers: [{ key: "x-vercel-enable-rewrite-caching", value: "0" }] }]
+        : []),
+    ];
   },
   partialPrefetching: true,
   reactCompiler: true,

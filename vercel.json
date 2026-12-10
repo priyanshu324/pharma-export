@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-origin-secret" },
+          "args": "$BACKEND_PROXY_SECRET",
+          "env": ["BACKEND_PROXY_SECRET"]
+        }
+      ],
+      "continue": true
+    }
+  ]
+}

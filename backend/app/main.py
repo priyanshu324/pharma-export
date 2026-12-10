@@ -16,7 +16,7 @@ from . import errors
 from .config import Settings, get_settings
 from datetime import UTC, datetime
 
-from . import audit, audited, followups, malware, monitoring
+from . import audit, audited, followups, malware, monitoring, net
 from .db import QUARANTINE_BUCKET, connect, document_bucket, init_db
 from .routers import (
     admin,
@@ -160,6 +160,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     async def _guarded(request: Request, call_next):
+        # Origin lock (PROXY_SHARED_SECRET): when the website is hosted elsewhere, only requests relayed by its proxy
+        # reach the application. Health checks stay open for the host's probes; they return no business data.
+        if request.app.state.settings.proxy_shared_secret and not net.is_health_check(request.url.path) \
+                and not net.proxy_secret_valid(request):
+            return JSONResponse({"error": {"code": "origin_required", "message": "Requests must come through the website."}},
+                                403, headers={"Cache-Control": "no-store"})
         if request.method in {"POST", "PUT", "PATCH"}:
             length = request.headers.get("content-length")
             if length is None and "chunked" in request.headers.get("transfer-encoding", ""):

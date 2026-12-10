@@ -15,6 +15,12 @@ import type { Me } from "./types";
 
 export const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 
+/**
+ * Origin lock (docs/VERCEL_DEPLOYMENT.md): when the API is hosted apart from this website it refuses requests
+ * that lack this shared secret. Server-only: no NEXT_PUBLIC_ prefix, so it never reaches the browser bundle.
+ */
+const proxySecret = process.env.BACKEND_PROXY_SECRET;
+
 export class BackendError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
@@ -34,7 +40,11 @@ export async function backendGet<T>(path: string): Promise<T | null> {
   let response: Response;
   try {
     response = await fetch(`${backendUrl}${path}`, {
-      headers: { cookie: await cookieHeader(), accept: "application/json" },
+      headers: {
+        cookie: await cookieHeader(),
+        accept: "application/json",
+        ...(proxySecret ? { "x-origin-secret": proxySecret } : {}),
+      },
       cache: "no-store",
     });
   } catch {

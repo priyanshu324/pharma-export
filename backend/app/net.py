@@ -1,10 +1,13 @@
-"""Client address resolution behind the Next.js reverse proxy."""
+"""Client address resolution behind the Next.js reverse proxy, and the optional origin lock."""
 
+import hmac
 import ipaddress
 from functools import lru_cache
 
 from fastapi import Request
 
+# Header the website's proxy adds to every API request when the origin lock is on (PROXY_SHARED_SECRET).
+PROXY_SECRET_HEADER = "x-origin-secret"
 
 
 @lru_cache(maxsize=32)
@@ -21,9 +24,33 @@ def is_trusted(address: str, entries: list[str]) -> bool:
     return any(ip in net for net in _networks(tuple(entries)))
 
 
+def is_health_check(path: str) -> bool:
+    """Liveness, readiness and worker checks stay reachable by the host's health probes without the secret."""
+    return path == "/api/health" or path.startswith("/api/health/")
+
+
+def proxy_secret_valid(request: Request) -> bool:
+    """True when the origin lock is on and the request carries the shared secret (constant-time comparison)."""
+    expected = request.app.state.settings.proxy_shared_secret
+    if not expected:
+        return False
+    supplied = request.headers.get(PROXY_SECRET_HEADER, "")
+    return hmac.compare_digest(supplied.encode(), expected.encode())
+
+
 def client_ip(request: Request) -> str:
+    settings = request.app.state.settings
     peer = request.client.host if request.client else "unknown"
-    trusted = request.app.state.settings.trusted_proxies
+    # Behind the origin lock the website's proxy states the visitor's address in its own header. Only a request
+    # that proves it came through that proxy is believed; a malformed value falls back to the peer address.
+    if settings.proxy_client_ip_header and proxy_secret_valid(request):
+        stated = request.headers.get(settings.proxy_client_ip_header, "").split(",")[0].strip()
+        try:
+            ipaddress.ip_address(stated)
+            return stated[:64]
+        except ValueError:
+            pass
+    trusted = settings.trusted_proxies
     if not is_trusted(peer, trusted):
         return peer
     # Walk X-Forwarded-For from the right, skipping our own proxies; the first

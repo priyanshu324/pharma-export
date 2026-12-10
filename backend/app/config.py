@@ -66,6 +66,15 @@ class Settings(BaseSettings):
     # Peers allowed to set X-Forwarded-For (the Next.js server in front of this API).
     trusted_proxies: list[str] = ["127.0.0.1", "::1"]
 
+    # Origin lock, for a website hosted apart from this API (docs/VERCEL_DEPLOYMENT.md). When set, every request
+    # except the health checks must carry this value in the X-Origin-Secret header, which the website's proxy adds
+    # and visitors cannot set; anything else is refused. Unset (the default): no lock, as in the same-origin
+    # Docker Compose deployment. Generate like SECRET_KEY and store it only in the two hosts' secret settings.
+    proxy_shared_secret: str | None = Field(default=None, min_length=32)
+    # With the origin lock on: the request header in which the website's proxy passes the visitor's address
+    # (on Vercel, x-vercel-forwarded-for). It is read only from requests that carry the secret.
+    proxy_client_ip_header: str | None = None
+
     # Logging and optional error monitoring (Sentry). Logs never include bodies, cookies or query strings.
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     sentry_dsn: str | None = None
@@ -106,6 +115,15 @@ class Settings(BaseSettings):
 
         if self.default_payment_policy not in PAYMENT_POLICIES:
             raise ValueError(f"DEFAULT_PAYMENT_POLICY must be one of: {', '.join(PAYMENT_POLICIES)}")
+        return self
+
+    @model_validator(mode="after")
+    def _origin_lock_consistent(self) -> "Settings":
+        if self.proxy_client_ip_header and not self.proxy_shared_secret:
+            # Without the lock anyone could send the header and choose the address their rate limits count against.
+            raise ValueError("PROXY_CLIENT_IP_HEADER needs PROXY_SHARED_SECRET (the visitor address header is trusted only behind the origin lock)")
+        if self.proxy_shared_secret and len(set(self.proxy_shared_secret)) < 16:
+            raise ValueError("PROXY_SHARED_SECRET must be a long random value (python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
         return self
 
     @model_validator(mode="after")

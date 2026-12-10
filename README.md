@@ -24,6 +24,10 @@ Browser ──HTTPS──> Caddy ──> Next.js 16 (website, SSR) ──/api/*�
   permissions and an append-only audit log.
 - **Database**: MongoDB with `$jsonSchema` validators on every collection; private documents are
   stored in GridFS buckets and served only through permission-checked, logged endpoints.
+- **Deployment** ([docs/VERCEL_DEPLOYMENT.md](docs/VERCEL_DEPLOYMENT.md)): the website on Vercel, the
+  API, worker and ClamAV on a separate container host, and MongoDB Atlas. Vercel proxies `/api/*` with
+  a shared secret (the origin lock), so the browser still sees one origin. The Docker Compose stack
+  above remains supported for a single-server deployment. No hosting has been provisioned yet.
 
 ## Quick start (development)
 
@@ -67,8 +71,8 @@ API reference in development: http://127.0.0.1:8000/api/docs (disabled in produc
 |---|---|
 | [docs/HANDOVER.md](docs/HANDOVER.md) | **Start here**: project handover, status, what is left before production |
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Every environment variable, website and API |
-| [docs/DEPLOYMENT_PLAN.md](docs/DEPLOYMENT_PLAN.md) | Hosting choice, architecture, cost estimate and rollout stages (awaiting approval) |
-| [docs/ORACLE_CLOUD_DEPLOYMENT.md](docs/ORACLE_CLOUD_DEPLOYMENT.md) | Oracle Cloud Always Free deployment: VM, Docker Compose overlay, self-hosted MongoDB replica set, scripts, backups, costs |
+| [docs/VERCEL_DEPLOYMENT.md](docs/VERCEL_DEPLOYMENT.md) | **Official deployment direction**: website on Vercel, API and worker on a separate container host, MongoDB Atlas; provider comparison, costs, staging and production checklists (no infrastructure created yet) |
+| [docs/DEPLOYMENT_PLAN.md](docs/DEPLOYMENT_PLAN.md) | Earlier hosting analysis (Stage 1 plan); superseded for hosting by VERCEL_DEPLOYMENT.md |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Production deployment, Atlas, domain, HTTPS, backups, monitoring |
 | [docs/MONITORING.md](docs/MONITORING.md) | Health checks, alerts, system check, incident response |
 | [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) | Backups, restore into a separate database, verification, rehearsal record |
