@@ -4,12 +4,23 @@ The platform runs on one Oracle Cloud Infrastructure (OCI) Always Free Ampere A1
 Compose. MongoDB runs on the same VM as a single-node replica set. No paid service is used.
 
 **Status (10 December 2026):** the deployment files are written, and the MongoDB and access-control part is
-rehearsed (§13). **No Oracle resource has been created yet**, and nothing is deployed or online. The next step is
-the owner's approval and console work (§4).
+rehearsed (§13). **No Oracle resource has been created yet**, and nothing is deployed or online.
+
+**Owner's approval (10 December 2026): staging only.**
+
+- Always Free resources only, with the A1 VM at no more than 2 OCPU / 12 GB.
+- No Pay As You Go upgrade and no paid resources. Stop and ask if anything is not Always Free or the cost is not ₹0.
+- No production deployment and no commercial operations.
+- The development database stays untouched.
+- Credentials and private SSH keys stay on the owner's computer.
+- The owner creates the SSH key and all Oracle resources in the console (§4) and supplies the staging server's IP.
+  Nothing is provisioned on the owner's behalf.
+- Staging uses a temporary `<ip-with-dashes>.sslip.io` hostname while there is no company domain (§6, limitations
+  in §12).
 
 | Stage | State |
 |---|---|
-| Infrastructure created | No. Waiting for approval (§4) |
+| Infrastructure created | No. Approved for staging; waiting for the owner's console work and the server IP (§4) |
 | Application deployed | No |
 | Staging validated | No |
 | Production technically ready | No |
