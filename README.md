@@ -54,16 +54,18 @@ API reference in development: http://127.0.0.1:8000/api/docs (disabled in produc
 | `npm run dev` / `build` / `start` | Website development server, production build, production server |
 | `npm run lint`, `npm run typecheck` | ESLint and TypeScript checks |
 | `npm run test:e2e` | End-to-end smoke test through the website and API (see docs/TESTING.md) |
+| `npm run test:browser` | Playwright + axe accessibility and layout checks at 375 and 1280 px |
 | `cd backend; .\.venv\Scripts\python.exe -m pytest -q` | API unit and integration tests (throwaway database) |
 | `python -m app.cli init-db` | Create collections, validators and indexes |
 | `python -m app.cli create-staff ...` | Create a staff account (password prompted) |
-| `python -m app.cli maintenance` | Expire quotations and eligibility approvals past their dates (schedule it) |
+| `python -m app.cli maintenance` | Scheduled housekeeping every 30 minutes: expiries, audit and payment/dispatch recovery, due follow-ups, receivables digest, heartbeat and system check |
 | `python -m app.cli reset-mfa --email ...` | Break-glass reset of a staff member's two-step sign-in (audited) |
 
 ## Documentation
 
 | Document | For |
 |---|---|
+| [docs/HANDOVER.md](docs/HANDOVER.md) | **Start here**: project handover, status, what is left before production |
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Every environment variable, website and API |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Production deployment, Atlas, domain, HTTPS, backups, monitoring |
 | [docs/MONITORING.md](docs/MONITORING.md) | Health checks, alerts, system check, incident response |

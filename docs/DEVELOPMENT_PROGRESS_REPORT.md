@@ -906,6 +906,19 @@ All of these are on the staging checklist in DEPLOYMENT.md.
 
 ## 9. Next development tasks
 
+**The development roadmap closed on 10 December 2026** (see [HANDOVER.md](HANDOVER.md)). Final verification:
+
+- Backend, standalone: 651 passed, 2 skipped.
+- Backend, replica set: 616 passed, 37 skipped.
+- `tsc` and ESLint: 0 problems.
+- UI tests: 8 of 8.
+- Clean `next build`: succeeded.
+- Against the production build: E2E smoke 78 of 78; Playwright and axe 72 of 72.
+- `npm audit`: 0 vulnerabilities.
+- Development business data: unchanged.
+
+The items below are handover follow-ups (staging, business, regulatory and housekeeping), not open development phases.
+
 In suggested order:
 
 1. **Staging deployment** following DEPLOYMENT.md §§1–5 and the §12 checklist. This includes:

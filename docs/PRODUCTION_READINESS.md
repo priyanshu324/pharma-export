@@ -18,7 +18,7 @@ Status in the four categories this project uses:
 
 | Category | Status |
 |---|---|
-| Development complete | **Yes.** Every phase to P8 is implemented and tested. |
+| Development complete | **Yes. The roadmap is closed** (10 Dec 2026, [HANDOVER.md](HANDOVER.md)). |
 | Staging/UAT ready | **Yes, once the staging environment exists.** Deploy it from DEPLOYMENT.md and run its §12 checklist. |
 | Production ready | **No.** See the conditions below. |
 | External business/compliance tasks pending | **Yes.** Listed below. |
