@@ -7,8 +7,9 @@ which was abandoned before any infrastructure was created and has been removed f
 > account has been created. Nothing has been paid for, the code has not left this computer, and no
 > customer or manufacturer has been contacted. Section 13 lists what is done and what is not.
 > **Backend host chosen (10 Dec 2026): option V, a 4 GB Linux VM running
-> `deploy/docker-compose.api-host.yml`.** Still yours before anything is created: the VM provider and region,
-> and approval of its monthly cost (§12.1).
+> `deploy/docker-compose.api-host.yml`.** **VM provider approved for staging (10 Dec 2026): DigitalOcean,
+> Bangalore (BLR1), Basic 2 vCPU / 4 GB, about $24 a month** (§12.1). You create the droplet; nothing has been
+> created yet. Production hosting and its costs still need separate approval.
 
 Related documents:
 
@@ -349,7 +350,11 @@ Sources: [Vercel rewrites and origin-secret transform](https://vercel.com/docs/r
 [Atlas Flex costs](https://www.mongodb.com/docs/atlas/billing/atlas-flex-costs/),
 [MongoDB pricing](https://www.mongodb.com/pricing).
 
-### 12.1 VM provider for option V (decision and cost approval needed)
+### 12.1 VM provider for option V
+
+**Approved by the owner for staging on 10 Dec 2026: DigitalOcean BLR1, Basic 2 vCPU / 4 GB, about $24 a
+month.** Confirm the exact price at checkout. Droplet backups are not needed (the data lives in Atlas), and
+staying under the approved amount means leaving them off. Production needs its own approval.
 
 The VM needs:
 
@@ -390,7 +395,7 @@ If memory alerts persist on staging, move to 8 GB (about double the price).
 
 **Not done, and still required (none of it exists yet):**
 
-- The VM provider, region and cost approval (§12.1). The host type is decided: option V.
+- The staging droplet itself: DigitalOcean BLR1 is approved (§12.1), and you create the droplet.
 - A private git remote, and the push
 - Atlas projects, clusters, the custom role, users and access lists
 - The backend services, clamd and the scheduled worker
