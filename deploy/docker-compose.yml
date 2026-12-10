@@ -15,8 +15,11 @@ services:
     environment:
       DOMAIN: ${DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL}
+      # Staging only (deploy/Caddyfile.staging): approved tester addresses, space-separated.
+      STAGING_ALLOW_IPS: ${STAGING_ALLOW_IPS:-}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Production uses Caddyfile; staging sets CADDYFILE=Caddyfile.staging in deploy/.env.
+      - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [web]
