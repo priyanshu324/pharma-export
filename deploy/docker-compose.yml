@@ -63,7 +63,9 @@ services:
   # its own health check). Private network only: never publish port 3310 (clamd traffic is unauthenticated and
   # unencrypted). Pin an exact version (for example clamav/clamav:1.5.1) after staging sign-off.
   clamav:
-    image: clamav/clamav:1.5
+    # clamav/clamav is published for x86-64 only. On an ARM64 server (for example Oracle Cloud's free Ampere A1) set
+    # CLAMAV_IMAGE=clamav/clamav-debian:1.5 in deploy/.env: the official Debian image is built for amd64 and arm64.
+    image: ${CLAMAV_IMAGE:-clamav/clamav:1.5}
     restart: unless-stopped
     volumes:
       - clamav_db:/var/lib/clamav
