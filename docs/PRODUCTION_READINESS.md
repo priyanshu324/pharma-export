@@ -51,7 +51,7 @@ Pending business decisions and tasks:
 | Playwright + axe at 375 and 1280 px against the production build | **72 passed** (no WCAG 2.1 A/AA violations) |
 | Restore verification rehearsal (copy into a separate database) | **Match**; tampering detected; the live database refused |
 | Database role rehearsal (auth-enabled MongoDB) | **13 of 13 checks**: audit log insert-only |
-| `npm audit --omit=dev` | **0 vulnerabilities**. With development packages included: 2 advisories (`cross-spawn`, `minimatch`, both through ESLint) |
+| `npm audit` (development packages included) | **0 vulnerabilities** (`cross-spawn` and `minimatch`, both through ESLint, updated by `npm audit fix`) |
 
 The tables below are the original Phase 9 audit, kept for history.
 

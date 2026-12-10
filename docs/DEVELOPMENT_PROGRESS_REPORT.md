@@ -874,6 +874,9 @@ All four phases are **development complete** and committed in three commits:
 - Backend, replica set rs0: **616 passed, 37 skipped**. Every skip is a standalone-only path: audit
   markers, intent fencing and marker rollback.
 - `tsc` and ESLint over the whole repository: **0 problems**. UI tests: **8 of 8**.
+- `npm audit`: **0 vulnerabilities**, development packages included. The two advisories that came in through
+  ESLint (`cross-spawn` 7.0.6, `minimatch` 11.0.9) were fixed by `npm audit fix`, which moved them to
+  7.1.2 and 11.0.12; lint, type-check, UI tests and the build were rerun clean.
 - `next build`: **succeeded**.
 - Against the production build:
   - E2E smoke test: **78 passed, 0 failed**.
@@ -920,10 +923,7 @@ In suggested order:
    - legal entity details, privacy policy and terms (with legal advice);
    - the real catalogue and country profiles verified by compliance;
    - `ENQUIRY_NOTIFY_EMAIL`, and the Atlas, DNS and SMTP accounts.
-4. **Development-only dependency advisories.** `npm audit` reports `cross-spawn` 7.0.6 (critical, Windows
-   command injection) and `minimatch` 11.0.9 (low). Both come in through ESLint. Run `npm audit fix`, then
-   rerun lint and the build. Production dependencies are clean (`npm audit --omit=dev`: 0).
-5. **Smaller items:**
+4. **Smaller items:**
    - Move the Python test client off the deprecated `httpx` path.
    - Add Python dependency scanning to CI.
    - Remove the stray `bash.exe.stackdump` files.
