@@ -179,3 +179,60 @@ before P5 (SO-2026-00001's, from its approved migration, has `source` `legacy-or
 No data migration was run. Existing quotations and orders were not rewritten. The validator change is applied
 by `init_db` (`collMod`) at the next API start or `python -m app.cli init-db`. It only widens what is
 accepted. No indexes were added.
+
+## Dispatch, shelf life, bank transfers and shipments (P5-B to P5-E)
+
+All changes are additive. The validators are widened, and the new indexes are built by `init_db`. No existing
+document is rewritten.
+
+- **`shipments`**:
+  - `dispatch_intent`: a standalone-MongoDB dispatch in progress, holding `id`, `owner`, `fence`, `lease_until`,
+    `phase` (`claiming` | `applying` | `reverting` | `finished`), the finishing update and one entry per line with
+    fixed movement ids. It is removed when the dispatch is settled;
+  - `pending_audit` (L4 marker), `dispatch_client_token`;
+  - `open_order_id`: the order id while the shipment is not cancelled, null after cancellation. Shipments created
+    before P5 have no `open_order_id`.
+  - Indexes: `pending_audit`, `dispatch_intent`, and `one_open_shipment_per_order` (unique, partial on
+    `open_order_id` being an ObjectId).
+- **`stock_reservations`**: `status` adds `dispatching` (claimed by a dispatch intent), plus `dispatch_intent_id`
+  and its index.
+- **`batches`**: `pending_dispatch[]`, a movement being applied by a dispatch: `op`, `seq`, `movement_id`, `at`,
+  `balance_after`. It is removed once its ledger movement is written. The ledger reconciliation reports a batch
+  with an entry as "dispatch in progress".
+- **`stock_movements`**: new type `dispatch_reversal` (a dispatch undone after a line failed).
+- **`shelf_life_rules`** (new):
+  - fields: `market`, `scope`, `product_id`, `product_name`, `therapeutic_category`, `min_remaining_days`, `basis`,
+    `effective_from`, `status` (`proposed` | `approved` | `rejected` | `retired`), `proposed_by`/`at`,
+    `decided_by`/`at`, `decision_note`, `history[]`, `version`, `pending_audit`;
+  - no rule is seeded; the thresholds are Compliance's to enter.
+- **`payments`**:
+  - `transaction_reference_key` and `verification.bank_reference_key`: the normalised references (NFKC, upper
+    case, white space and `- _ / . : #` removed);
+  - index `transaction_reference_key`;
+  - unique index `one_payment_per_bank_transfer` on `verification.bank_reference_key`, partial on
+    `status: verified`;
+  - payments verified before P5-D have no key; lookups normalise their stored text, so they still block a
+    duplicate.
+- **`follow_ups`**: kinds `record.transition` (a guarded status change with its history entry and audit event) and
+  `record.insert` (a record with a fixed id and its audit event).
+
+## Refunds and audit atomicity (P6)
+
+- **`refunds`** (new): `reference` (RF-YYYY-NNNNN, unique), `order_id`, `organization_id`, `payment_id`,
+  `payment_reference`, `amount` (Decimal128 > 0), `currency`, `reason`, `status` (requested, approved, rejected,
+  cancelled, paid), `requested_by/at`, `decided_by/at`, `decision_note`, `paid` {by, at, bank_reference, paid_on, note},
+  `cancelled`, `history[]`, `version`. Indexes: `reference_unique`, `payment_status`, `order`, `status_recent`. Written
+  only by follow-ups of the payment change (`record.insert`, `record.transition`); never deleted.
+- **`payments`**: `refund_committed` and `refunded` (Decimal128, absent until the first refund). Refund steps push a
+  history entry `{status: "verified", refund_id, refund_status, note, actor_id, at}`; the payment's status, amount and
+  verification never change. The guards (no more than the amount; four eyes; step order) are part of the update filter.
+- **`pending_audit`** markers are now also possible on `organizations` (status in `verification.status`, history in
+  `verification.history`), `product_eligibility` and `controlled_documents` (no history: recovery checks that
+  `decided_at` / `verification.at` still carries the change's timestamp), `orders` at creation (inserted with the
+  marker), and `batches` (stock adjustments: the marker also holds the precomputed ledger entry; recovery inserts the
+  audit event and the ledger entry with their fixed ids). `controlled_documents` gains `updated_at`.
+- **`follow_ups`**: new kinds `audit.event` (a second event of the same change), `rfq.quoted` (the RFQ follows a sent
+  quotation) and `email.users` (named recipients, per-recipient delivery record). `source.collection` may now also be
+  `organizations`, `product_eligibility`, `controlled_documents` or `batches`.
+- **`stock_movements`**: adjustments carry `audit_id`.
+- Rollback after a failed audit write removes counters the change created (it no longer leaves a `0` behind).

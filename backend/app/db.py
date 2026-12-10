@@ -882,6 +882,7 @@ SCHEMAS.update(
                     "required": ["by", "at", "bank_reference", "received_on"],
                     "properties": {
                         "by": OID, "at": DATE, "bank_reference": _str(2, 80), "received_on": DATE, "note": _opt_str(1000),
+                        "bank_reference_key": {"bsonType": ["string", "null"], "maxLength": 80},
                     },
                 },
                 "rejection": {
@@ -1479,7 +1480,13 @@ PENDING_AUDIT = {
         "follow_ups": {"bsonType": "array", "items": {"bsonType": "object"}},  # the change's follow-ups, stored with the event
     },
 }
-for _name in ("payments", "quotations", "orders"):
+# Collections whose changes go through app/audited.py, and the follow-up kinds of app/followups.py (kept in step).
+AUDITED_COLLECTIONS = ("payments", "quotations", "orders", "shipments", "shelf_life_rules", "organizations", "product_eligibility",
+                       "controlled_documents", "batches")
+FOLLOW_UP_KINDS = ("order.release_stock", "rfq.close", "notify.organization", "notify.users", "email.organization",
+                   "record.transition", "record.insert", "audit.event", "rfq.quoted", "email.users")
+# P6: buyer verification, eligibility decisions, document decisions and stock adjustments are audited changes too.
+for _name in ("payments", "quotations", "orders", "organizations", "product_eligibility", "controlled_documents", "batches"):
     SCHEMAS[_name]["properties"]["pending_audit"] = PENDING_AUDIT
     INDEXES[_name] = [*INDEXES[_name], IndexModel([("pending_audit.id", ASCENDING)], name="pending_audit",
                                                   partialFilterExpression={"pending_audit": {"$exists": True}})]
@@ -1493,11 +1500,11 @@ SCHEMAS["follow_ups"] = {
         "source": {
             "bsonType": "object",
             "required": ["collection", "id", "action", "audit_id"],
-            "properties": {"collection": {"enum": ["payments", "quotations", "orders"]}, "id": OID, "action": _str(3, 80),
+            "properties": {"collection": {"enum": list(AUDITED_COLLECTIONS)}, "id": OID, "action": _str(3, 80),
                            "audit_id": OID},
         },
         "seq": {"bsonType": ["int", "long"], "minimum": 0},
-        "kind": {"enum": ["order.release_stock", "rfq.close", "notify.organization", "notify.users", "email.organization"]},
+        "kind": {"enum": list(FOLLOW_UP_KINDS)},
         "payload": {"bsonType": "object"},
         "guard": {"bsonType": ["object", "null"]},
         "actor_id": OPT_OID,
@@ -1552,6 +1559,136 @@ SCHEMAS["payments"]["properties"]["client_token"] = {"bsonType": ["string", "nul
 INDEXES["payments"] = [*INDEXES["payments"], IndexModel(
     [("order_id", ASCENDING), ("recorded_by", ASCENDING), ("client_token", ASCENDING)], unique=True, name="client_token_unique",
     partialFilterExpression={"client_token": {"$type": "string"}})]
+
+
+# ---------------------------------------------------------------- P5-D: duplicate bank transfers (app/bank_refs.py)
+
+SCHEMAS["payments"]["properties"]["transaction_reference_key"] = {"bsonType": ["string", "null"], "maxLength": 80}
+INDEXES["payments"] = [
+    *INDEXES["payments"],
+    IndexModel([("transaction_reference_key", ASCENDING)], name="transaction_reference_key"),
+    # One bank transfer verifies one payment: two verified payments can never share a bank reference key.
+    IndexModel([("verification.bank_reference_key", ASCENDING)], unique=True, name="one_payment_per_bank_transfer",
+               partialFilterExpression={"status": "verified", "verification.bank_reference_key": {"$type": "string"}}),
+]
+
+
+# ---------------------------------------------------------------- P7: privileged account approvals and access reviews
+
+SCHEMAS["privileged_requests"] = {
+    "bsonType": "object",
+    "required": ["kind", "key", "role", "status", "requested_by", "requested_at", "expires_at", "history", "created_at", "updated_at"],
+    "properties": {
+        "kind": {"enum": ["invite", "elevate"]}, "key": _str(3, 300), "role": {"enum": ["super_admin"]},
+        "status": {"enum": ["pending", "approved", "rejected", "cancelled", "failed"]},
+        "invite": {"bsonType": ["object", "null"]}, "target_user_id": OPT_OID, "reason": _opt_str(500),
+        "requested_by": OID, "requested_at": DATE, "expires_at": DATE, "decided_by": OPT_OID, "decided_at": OPT_DATE,
+        "decision_note": _opt_str(500), "history": {"bsonType": "array"}, "created_at": DATE, "updated_at": DATE,
+    },
+}
+INDEXES["privileged_requests"] = [
+    # One open request per account (an invitation's email or the account being elevated).
+    IndexModel([("key", ASCENDING)], unique=True, name="one_pending_per_account", partialFilterExpression={"status": "pending"}),
+    IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_recent"),
+]
+SCHEMAS["access_reviews"] = {
+    "bsonType": "object",
+    "required": ["reviewed_by", "note", "staff", "flagged", "snapshot", "created_at"],
+    "properties": {"reviewed_by": OID, "note": _str(10, 2000), "staff": {"bsonType": ["int", "long"]}, "flagged": {"bsonType": ["int", "long"]},
+                   "snapshot": {"bsonType": "array"}, "created_at": DATE},
+}
+INDEXES["access_reviews"] = [IndexModel([("created_at", DESCENDING)], name="recent")]
+
+
+# ---------------------------------------------------------------- P6: refunds (app/refunds.py)
+
+SCHEMAS["payments"]["properties"]["refund_committed"] = {"bsonType": ["decimal", "null"]}
+SCHEMAS["payments"]["properties"]["refunded"] = {"bsonType": ["decimal", "null"]}
+SCHEMAS["refunds"] = {
+    "bsonType": "object",
+    "required": ["reference", "order_id", "organization_id", "payment_id", "payment_reference", "amount", "currency", "reason",
+                 "status", "requested_by", "requested_at", "history", "version", "created_at", "updated_at"],
+    "properties": {
+        "reference": REFERENCE, "order_id": OID, "organization_id": OID, "payment_id": OID, "payment_reference": REFERENCE,
+        "amount": MONEY, "currency": {"enum": sorted(CURRENCIES)}, "reason": _str(10, 1000),
+        "status": {"enum": ["requested", "approved", "rejected", "cancelled", "paid"]},
+        "requested_by": OID, "requested_at": DATE, "decided_by": OPT_OID, "decided_at": OPT_DATE, "decision_note": _opt_str(1000),
+        "paid": {"bsonType": ["object", "null"], "required": ["by", "at", "bank_reference", "paid_on"],
+                 "properties": {"by": OID, "at": DATE, "bank_reference": _str(2, 80), "paid_on": DATE, "note": _opt_str(1000)}},
+        "cancelled": {"bsonType": ["object", "null"]},
+        "history": {"bsonType": "array"}, "version": {"bsonType": "int", "minimum": 1}, "created_at": DATE, "updated_at": DATE,
+    },
+}
+EXTRA_VALIDATORS["refunds"] = {"$expr": {"$gt": ["$amount", 0]}}
+INDEXES["refunds"] = [
+    IndexModel([("reference", ASCENDING)], unique=True, name="reference_unique"),
+    IndexModel([("payment_id", ASCENDING), ("status", ASCENDING)], name="payment_status"),
+    IndexModel([("order_id", ASCENDING)], name="order"),
+    IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_recent"),
+]
+
+
+# ---------------------------------------------------------------- P5: dispatch integrity, shelf life, shipments
+
+# Dispatch intent on a shipment (app/dispatch.py): set when a standalone-MongoDB dispatch starts, removed when it is
+# settled. A reservation claimed by a dispatch is `dispatching` until its stock has left.
+SCHEMAS["shipments"]["properties"].update({
+    "pending_audit": PENDING_AUDIT,
+    "dispatch_intent": {
+        "bsonType": "object",
+        "required": ["id", "owner", "fence", "lease_until", "phase", "lines", "finish"],
+        "properties": {"id": OID, "owner": OID, "fence": {"bsonType": ["int", "long"], "minimum": 1}, "lease_until": DATE,
+                       "phase": {"enum": ["claiming", "applying", "reverting", "finished"]},
+                       "lines": {"bsonType": "array", "items": {"bsonType": "object"}}, "finish": {"bsonType": "object"}},
+    },
+    # Set while the shipment is open (not cancelled): a unique index allows one open shipment per order (P5-E).
+    "open_order_id": OPT_OID,
+    "creation": {"bsonType": "object"},
+})
+INDEXES["shipments"] = [*INDEXES.get("shipments", []),
+    IndexModel([("pending_audit.id", ASCENDING)], name="pending_audit", partialFilterExpression={"pending_audit": {"$exists": True}}),
+    IndexModel([("dispatch_intent.id", ASCENDING)], name="dispatch_intent", partialFilterExpression={"dispatch_intent": {"$exists": True}}),
+    IndexModel([("open_order_id", ASCENDING)], unique=True, name="one_open_shipment_per_order",
+               partialFilterExpression={"open_order_id": {"$type": "objectId"}}),
+]
+SCHEMAS["stock_reservations"]["properties"]["status"] = {"enum": ["active", "dispatching", "released", "dispatched"]}
+SCHEMAS["stock_reservations"]["properties"]["dispatch_intent_id"] = OID
+INDEXES["stock_reservations"] = [*INDEXES["stock_reservations"],
+    IndexModel([("dispatch_intent_id", ASCENDING)], name="dispatch_intent", partialFilterExpression={"dispatch_intent_id": {"$exists": True}})]
+INDEXES["batches"] = [*INDEXES.get("batches", []),
+    IndexModel([("pending_dispatch.op", ASCENDING)], name="pending_dispatch", partialFilterExpression={"pending_dispatch.0": {"$exists": True}})]
+
+# Minimum remaining shelf life by destination (app/shelf_life.py): proposed by one compliance user, approved by another.
+SCHEMAS["shelf_life_rules"] = {
+    "bsonType": "object",
+    "required": ["market", "scope", "min_remaining_days", "basis", "effective_from", "status", "proposed_by", "proposed_at",
+                 "history", "version", "created_at", "updated_at"],
+    "properties": {
+        "market": {"enum": list(MARKETS)},
+        "scope": {"enum": ["market", "category", "product"]},
+        "product_id": OPT_OID,
+        "product_name": _opt_str(200),
+        "therapeutic_category": _opt_str(80),
+        "min_remaining_days": {"bsonType": ["int", "long"], "minimum": 0, "maximum": 3650},
+        "basis": _str(10, 2000),
+        "effective_from": DATE,
+        "status": {"enum": ["proposed", "approved", "rejected", "retired"]},
+        "proposed_by": OID,
+        "proposed_at": DATE,
+        "decided_by": OPT_OID,
+        "decided_at": OPT_DATE,
+        "decision_note": _opt_str(2000),
+        "history": _history(("proposed", "approved", "rejected", "retired")),
+        "pending_audit": PENDING_AUDIT,
+        "version": POS_INT,
+        "created_at": DATE,
+        "updated_at": DATE,
+    },
+}
+INDEXES["shelf_life_rules"] = [
+    IndexModel([("market", ASCENDING), ("status", ASCENDING), ("scope", ASCENDING)], name="market_status"),
+    IndexModel([("pending_audit.id", ASCENDING)], name="pending_audit", partialFilterExpression={"pending_audit": {"$exists": True}}),
+]
 
 
 async def init_db(db: AsyncDatabase) -> None:

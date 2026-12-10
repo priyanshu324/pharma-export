@@ -200,7 +200,12 @@ async def create(
     return doc, previous
 
 
-async def verify(db: AsyncDatabase, doc: dict[str, Any], decision: str, note: str, actor: dict[str, Any], permissions: frozenset[P]) -> dict[str, Any]:
+async def verify(db: AsyncDatabase, doc: dict[str, Any], decision: str, note: str, actor: dict[str, Any], permissions: frozenset[P],
+                 *, request: Any = None) -> dict[str, Any]:
+    """Verify or reject the current version of a document. P6: the decision and its audit event are stored together
+    (app/audited.py); the previous decision stays in the audit trail."""
+    from . import audit, audited
+
     if not can(VERIFY, doc["owner_type"], permissions):
         raise ApiError(403, "forbidden", "You do not have permission to verify this document.")
     if doc["uploaded_by"] == actor["_id"]:
@@ -209,11 +214,13 @@ async def verify(db: AsyncDatabase, doc: dict[str, Any], decision: str, note: st
         raise ApiError(409, "invalid_transition", "Only the current version of a document can be verified.")
     if decision == "verified" and is_expired(doc):
         raise ApiError(409, "document_expired", "This document has expired, so it cannot be verified. Upload the current one as a new version.")
-    updated = await db.controlled_documents.find_one_and_update(
-        {"_id": doc["_id"], "status": "active", "verification.status": doc["verification"]["status"]},
-        {"$set": {"verification": {"status": decision, "by": actor["_id"], "at": datetime.now(UTC), "note": note}}},
-        return_document=ReturnDocument.AFTER,
-    )
+    now = datetime.now(UTC)
+    verification = {"status": decision, "by": actor["_id"], "at": now, "note": note}
+    event = audit.build_event(f"document.{decision}", request=request, actor=actor, target_type="document", target_id=doc["_id"],
+                              before=snapshot(doc), after=snapshot({**doc, "verification": verification}), reason=note)
+    updated = await audited.apply(db, "controlled_documents",
+                                  query={"_id": doc["_id"], "status": "active", "verification.status": doc["verification"]["status"]},
+                                  update={"$set": {"verification": verification, "updated_at": now}}, event=event)
     if updated is None:
         raise ApiError(409, "conflict", "This document has changed. Reload it.")
     return updated

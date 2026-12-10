@@ -39,7 +39,10 @@ from .errors import ApiError
 
 log = logging.getLogger("app.followups")
 
-KINDS = ("order.release_stock", "rfq.close", "notify.organization", "notify.users", "email.organization")
+KINDS = ("order.release_stock", "rfq.close", "notify.organization", "notify.users", "email.organization", "record.transition",
+         "record.insert", "audit.event", "rfq.quoted", "email.users")
+# Collections the generic record follow-ups may write (P5/P6): nothing else, whatever a stored payload says.
+RECORD_COLLECTIONS = {"orders", "shipments", "refunds"}
 MAX_ATTEMPTS = 6
 LEASE = timedelta(minutes=5)
 
@@ -198,7 +201,7 @@ async def _release_stock(db: AsyncDatabase, settings: Settings, task: dict[str, 
 
     p = task["payload"]
     order = await db.orders.find_one({"_id": p["order_id"]}, {"status": 1})
-    if order is None or order["status"] != OrderStatus.REJECTED.value:
+    if order is None or order["status"] not in (OrderStatus.REJECTED.value, OrderStatus.CANCELLED.value):
         return "skipped"  # never act against a newer decision
     actor = {"_id": task["actor_id"]} if task.get("actor_id") else None
     async for res in db.stock_reservations.find({"order_id": p["order_id"], "status": "active"}, {"_id": 1}):
@@ -255,10 +258,91 @@ async def _email_organization(db: AsyncDatabase, settings: Settings, task: dict[
     return "done"
 
 
+async def _record_transition(db: AsyncDatabase, settings: Settings, task: dict[str, Any]) -> str:
+    """A dependent status change of another record (an order following its shipment), with its own audit event.
+
+    Applied once: the change matches the expected statuses and pushes a history entry carrying the event id; a repeat
+    finds that entry and only makes sure the event is stored. A record that has moved on (another decision) is skipped."""
+    from . import audit
+
+    p = task["payload"]
+    if p["collection"] not in RECORD_COLLECTIONS:
+        raise ValueError(f"record.transition may not write {p['collection']}")
+    coll, hist, event = db[p["collection"]], p["history_field"], p["event"]
+    done = await coll.update_one({"_id": p["id"], "status": {"$in": p["expect"]}, f"{hist}.audit_id": {"$ne": event["_id"]}},
+                                 {"$set": {"status": p["to"], "updated_at": p["entry"]["at"], **(p.get("set") or {})},
+                                  "$inc": {"version": 1}, "$push": {hist: p["entry"]}})
+    if not done.modified_count and not await coll.count_documents({"_id": p["id"], f"{hist}.audit_id": event["_id"]}, limit=1):
+        return "skipped"  # the record moved on: never act against a newer decision
+    await audit.insert_event(db, event)
+    return "done"
+
+
+async def _record_insert(db: AsyncDatabase, settings: Settings, task: dict[str, Any]) -> str:
+    """A record created because of the change (a shipment for an order moved into fulfilment), with its audit event.
+    The record has a fixed id, so a repeat never creates a second one."""
+    from . import audit
+
+    p = task["payload"]
+    if p["collection"] not in RECORD_COLLECTIONS:
+        raise ValueError(f"record.insert may not write {p['collection']}")
+    try:
+        await db[p["collection"]].insert_one(p["document"])
+    except DuplicateKeyError as exc:
+        if not await db[p["collection"]].count_documents({"_id": p["document"]["_id"]}, limit=1):
+            raise ApiError(409, "duplicate_record", f"A conflicting record exists: {exc.details and exc.details.get('keyValue')}") from None
+    await audit.insert_event(db, p["event"])
+    return "done"
+
+
+async def _audit_event(db: AsyncDatabase, settings: Settings, task: dict[str, Any]) -> str:
+    """A second audit event of the same change (a quotation approved *and sent*), stored with its fixed id (idempotent)."""
+    from . import audit
+
+    await audit.insert_event(db, task["payload"]["event"])
+    return "done"
+
+
+async def _rfq_quoted(db: AsyncDatabase, settings: Settings, task: dict[str, Any]) -> str:
+    """The RFQ of a quotation just sent moves from approved to quoted (only while it is still approved)."""
+    p = task["payload"]
+    await db.rfqs.update_one({"_id": p["rfq_id"], "status": "approved"},
+                             {"$set": {"status": "quoted", "updated_at": task["at"]},
+                              "$push": {"history": {"status": "quoted", "note": p["note"], "actor_id": task.get("actor_id"), "at": task["at"]}}})
+    return "done"
+
+
+async def _email_users(db: AsyncDatabase, settings: Settings, task: dict[str, Any]) -> str:
+    """An email to named users (still active); each delivered recipient is recorded and never emailed again."""
+    p = task["payload"]
+    delivered = set(task.get("delivered") or [])
+    async for user in db.users.find({"_id": {"$in": p["user_ids"]}, "status": "active"}, {"email": 1, "full_name": 1}):
+        if user["_id"] in delivered:
+            continue
+        await emailer.send(db, settings, to=user["email"], subject=f"{p['subject']} — {settings.brand_name}",
+                           text=f"Hello {user['full_name']},\n\n{p['body']}", raise_errors=True)
+        await db.follow_ups.update_one({"_id": task["_id"], "lease": task["lease"]}, {"$addToSet": {"delivered": user["_id"]}})
+    return "done"
+
+
+def audit_event(event: dict[str, Any]) -> dict[str, Any]:
+    return spec("audit.event", event=event)
+
+
+def user_email(user_ids: list[ObjectId], *, subject: str, body: str) -> list[dict[str, Any]]:
+    ids = list(dict.fromkeys(u for u in user_ids if u is not None))
+    return [spec("email.users", user_ids=ids, subject=subject, body=body)] if ids else []
+
+
 HANDLERS = {
+    "audit.event": _audit_event,
+    "rfq.quoted": _rfq_quoted,
+    "email.users": _email_users,
     "order.release_stock": _release_stock,
     "rfq.close": _close_rfq,
     "notify.organization": _notify_organization,
     "notify.users": _notify_users,
     "email.organization": _email_organization,
+    "record.transition": _record_transition,
+    "record.insert": _record_insert,
 }

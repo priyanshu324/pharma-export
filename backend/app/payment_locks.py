@@ -47,7 +47,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-from bson import ObjectId
+from bson import Decimal128, ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
@@ -169,7 +169,7 @@ async def counted_totals(db: AsyncDatabase, order_id: ObjectId) -> tuple[Decimal
     """Verified and pending totals, read under the lock immediately before a new payment is accepted."""
     sums = {r["_id"]: money.from_bson(r["amount"]) async for r in await db.payments.aggregate([
         {"$match": {"order_id": order_id, "status": {"$in": COUNTED}}},
-        {"$group": {"_id": "$status", "amount": {"$sum": "$amount"}}},
+        {"$group": {"_id": "$status", "amount": {"$sum": {"$subtract": ["$amount", {"$ifNull": ["$refunded", Decimal128("0")]}]}}}},  # net of refunds paid (P6)
     ])}
     return sums.get(PaymentStatus.VERIFIED.value, Decimal(0)), sums.get(PaymentStatus.PENDING.value, Decimal(0))
 

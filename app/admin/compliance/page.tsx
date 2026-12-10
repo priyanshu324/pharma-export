@@ -44,6 +44,7 @@ async function ComplianceView() {
         <div className="mt-4 flex flex-wrap gap-3 text-sm">
           <Link href={authRoutes.adminEligibility} className="font-semibold text-brand-800 hover:underline">Product–country eligibility</Link>
           <Link href={authRoutes.adminDocuments} className="font-semibold text-brand-800 hover:underline">Document register</Link>
+          <Link href={`${authRoutes.adminCompliance}/shelf-life`} className="font-semibold text-brand-800 hover:underline">Minimum shelf life</Link>
         </div>
       }>
       <div className="space-y-6">

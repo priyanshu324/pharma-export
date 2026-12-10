@@ -38,13 +38,13 @@ _SENSITIVE_KEY = re.compile(
 
 # Action prefix -> business module (used to file and filter events, including older records without a module).
 MODULES: dict[str, tuple[str, ...]] = {
-    "authentication": ("auth",),
+    "authentication": ("auth", "access"),
     "staff": ("staff",),
     "buyers": ("buyer",),
     "enquiries": ("enquiry",),
     "products_inventory": ("product", "catalogue_term", "manufacturer", "batch", "stock", "warehouse", "location"),
-    "commercial": ("rfq", "quotation", "order", "payment", "shipment"),
-    "compliance": ("country_profile", "eligibility"),
+    "commercial": ("rfq", "quotation", "order", "payment", "shipment", "refund"),
+    "compliance": ("country_profile", "eligibility", "shelf_life"),
     "documents": ("document", "export_document"),
     "audit": ("audit",),
 }

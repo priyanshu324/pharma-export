@@ -56,6 +56,7 @@ class Permission(StrEnum):
     PAYMENTS_RECORD = "payments:record"
     PAYMENTS_VERIFY = "payments:verify"  # confirm against the bank (never a payment you recorded)
     PAYMENTS_VOID = "payments:void"  # void a payment still awaiting verification, with a reason (never one you recorded)
+    PAYMENTS_REFUND = "payments:refund"  # P6: request, approve and record refunds of verified payments (four eyes per refund)
     PAYMENTS_SUBMIT_OWN = "payments:submit_own"  # buyer: report a payment for the own company's order
     SHIPMENTS_VIEW = "shipments:view"
     SHIPMENTS_MANAGE = "shipments:manage"
@@ -160,7 +161,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
     # (voiding only while a payment awaits verification).
     Role.FINANCE_ADMIN: frozenset(
         {P.ADMIN_ACCESS, P.RFQS_VIEW, P.QUOTATIONS_APPROVE, P.ORDERS_VIEW, P.ORDERS_REVIEW_FINANCE, P.PAYMENTS_VIEW,
-         P.PAYMENTS_RECORD, P.PAYMENTS_VERIFY, P.PAYMENTS_VOID, P.SHIPMENTS_VIEW, P.COMPLIANCE_VIEW}
+         P.PAYMENTS_RECORD, P.PAYMENTS_VERIFY, P.PAYMENTS_VOID, P.PAYMENTS_REFUND, P.SHIPMENTS_VIEW, P.COMPLIANCE_VIEW}
     ),
     # Operations: the only staff role (besides super admin) that manages shipments: creation, shipping documents,
     # carrier and tracking details, dispatch and delivery. Reads what dispatch depends on (stock, payments, export

@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .. import (accounts, audit, audited, compliance, documents, followups, inventory, money, notifications, orders, payment_locks,
+from .. import (accounts, audit, audited, bank_refs, refunds, compliance, dispatch, documents, followups, inventory, money, orders,
+               payment_locks,
                payment_terms, registry)
 from ..config import Settings
 from ..db import PAYMENT_DOCUMENT_BUCKET, SHIPMENT_DOCUMENT_BUCKET
@@ -28,8 +29,9 @@ from ..domain import (
     ShipmentStatus,
 )
 from ..errors import ApiError
-from ..models import InventoryConfirmIn, OrderCreateIn, OrderReviewIn, PaymentIn, PaymentVerifyIn, ReasonIn, ShipmentCreateIn, ShipmentStatusIn, ShipmentUpdateIn
-from ..rfqs import next_reference, notify_staff, staff_with
+from ..models import (InventoryConfirmIn, OrderCreateIn, OrderReviewIn, PaymentIn, PaymentVerifyIn, ReasonIn, RefundDecisionIn, RefundIn,
+                      RefundPaidIn, ShipmentCreateIn, ShipmentStatusIn, ShipmentUpdateIn)
+from ..rfqs import next_reference, staff_with
 from ..security.rbac import Permission
 from .buyer import file_response
 
@@ -51,6 +53,7 @@ ViewPayments = _perm(Permission.PAYMENTS_VIEW)
 RecordPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_RECORD)
 VerifyPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_VERIFY)
 VoidPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_VOID)
+RefundPayments = _perm(Permission.PAYMENTS_VIEW, Permission.PAYMENTS_REFUND)
 ViewShipments = _perm(Permission.SHIPMENTS_VIEW)
 ManageShipments = _perm(Permission.SHIPMENTS_VIEW, Permission.SHIPMENTS_MANAGE)
 
@@ -71,12 +74,6 @@ async def _get(db, collection: str, value: str, what: str) -> dict[str, Any]:
 async def _names(db, ids: set) -> dict[ObjectId, str]:
     ids = {i for i in ids if i is not None}
     return {u["_id"]: u["full_name"] async for u in db.users.find({"_id": {"$in": list(ids)}}, {"full_name": 1})} if ids else {}
-
-
-async def _email_org(db, settings: Settings, org_id: ObjectId, subject: str, body: str, link: str, *, level: str = "info", kind: str) -> None:
-    await notifications.notify_organization(db, org_id, kind=kind, level=level, title=subject, body=body, link=link)
-    async for user in db.users.find({"organization_id": org_id, "status": "active"}):
-        await accounts.notify(db, settings, user, subject, body)
 
 
 def parse_payload(model, payload: str):
@@ -181,23 +178,26 @@ async def create_order(body: OrderCreateIn, request: Request, db: DbDep, setting
         raise ApiError(409, "invalid_transition", "Only an accepted quotation can become a sales order.")
     rfq = await db.rfqs.find_one({"_id": q["rfq_id"]})
     order = await orders.create_from_quotation(db, q, rfq, await next_reference(db, "SO"), auth.user)
+    order["_id"] = ObjectId()
+    sched = order.get("payment_schedule")
+    # P6: the order, its audit event and the notices are stored together (app/audited.py `create`).
+    event = audit.build_event("order.created", request=request, actor=auth.user, target_type="order", target_id=order["_id"],
+                              reference=order["reference"], quotation=q["reference"], quotation_revision=order["quotation_revision"],
+                              payment_policy=sched["policy"] if sched else "legacy",
+                              payment_terms=sched["terms"] if sched else order.get("payment_terms"),
+                              advance_amount=money.money_str(money.from_bson(sched["advance_amount"]), order["currency"]) if sched else None,
+                              balance_amount=money.money_str(money.from_bson(sched["balance_amount"]), order["currency"]) if sched else None)
+    after = [*followups.staff_notice(await staff_with(db, Permission.ORDERS_REVIEW_SALES), exclude=auth.user["_id"], kind="order.created",
+                                     level="action", title=f"{order['reference']} needs the sales review",
+                                     body=f"Created from {q['reference']} for {order['buyer']['legal_name']}.", link=f"/admin/orders/{order['_id']}"),
+             *followups.org_notice(order["organization_id"], kind="order.created", title=f"Order {order['reference']} received",
+                                   body="Thank you. Your order is being confirmed by our team. We will let you know as soon as it is approved.",
+                                   link=f"/portal/orders/{order['_id']}")]
     try:
-        order["_id"] = (await db.orders.insert_one(order)).inserted_id
+        await audited.create(db, "orders", order, event=event, follow_ups=after)
     except DuplicateKeyError as exc:
         raise ApiError(409, "order_exists", "A sales order already exists for this quotation.") from exc
-    sched = order.get("payment_schedule")
-    await audit.record(db, "order.created", request=request, actor=auth.user, target_type="order", target_id=order["_id"],
-                       reference=order["reference"], quotation=q["reference"], quotation_revision=order["quotation_revision"],
-                       payment_policy=sched["policy"] if sched else "legacy",
-                       payment_terms=sched["terms"] if sched else order.get("payment_terms"),
-                       advance_amount=money.money_str(money.from_bson(sched["advance_amount"]), order["currency"]) if sched else None,
-                       balance_amount=money.money_str(money.from_bson(sched["balance_amount"]), order["currency"]) if sched else None)
-    await notify_staff(db, await staff_with(db, Permission.ORDERS_REVIEW_SALES), exclude=auth.user["_id"], kind="order.created", level="action",
-                       title=f"{order['reference']} needs the sales review", body=f"Created from {q['reference']} for {order['buyer']['legal_name']}.",
-                       link=f"/admin/orders/{order['_id']}")
-    await _email_org(db, settings, order["organization_id"], f"Order {order['reference']} received",
-                     "Thank you. Your order is being confirmed by our team. We will let you know as soon as it is approved.",
-                     f"/portal/orders/{order['_id']}", kind="order.created")
+    await followups.run_due(db, settings, source_id=order["_id"])
     return {"order": await _order_detail(db, order, auth)}
 
 
@@ -318,12 +318,44 @@ async def allocate_order(order_id: str, body: InventoryConfirmIn, request: Reque
 
 @router.post("/orders/{order_id}/cancel")
 async def cancel_order(order_id: str, body: ReasonIn, request: Request, db: DbDep, settings: SettingsDep, auth: CancelOrders) -> dict:
+    """Cancel an order that has not shipped (P6). Stored together with its audit event (app/audited.py); the stock is
+    released and the buyer told as durable follow-ups. Payments awaiting verification must be settled first (verified,
+    rejected or voided). Verified payments are never touched: their money goes back through the refund workflow
+    (app/refunds.py), and finance is told a refund is due."""
     o = await _get(db, "orders", order_id, "Order")
-    o = await orders.close(db, o, OS.CANCELLED, auth.user, body.reason, orders.CANCELLABLE)
-    await audit.record(db, "order.cancelled", request=request, actor=auth.user, target_type="order", target_id=o["_id"], reason=body.reason)
-    await _email_org(db, settings, o["organization_id"], f"Order {o['reference']} was cancelled", body.reason, f"/portal/orders/{o['_id']}",
-                     level="warning", kind="order.cancelled")
-    return {"order": await _order_detail(db, o, auth)}
+    if o["status"] not in orders.CANCELLABLE:
+        raise ApiError(409, "invalid_transition", "This order can no longer be cancelled this way (a shipped order, or one in fulfilment: "
+                                                  "cancel its shipment first).")
+    pending = await db.payments.count_documents({"order_id": o["_id"], "status": PS.PENDING.value})
+    if pending:
+        await audit.record(db, "order.cancel_refused", request=request, actor=auth.user, target_type="order", target_id=o["_id"],
+                           reason="payments_pending", pending=pending)
+        raise ApiError(409, "payments_pending", f"{pending} payment(s) on this order await verification. Verify, reject or void them "
+                                                "before cancelling the order.")
+    verified, _ = await orders.payment_totals(db, o)
+    now = datetime.now(UTC)
+    held = money.money_str(verified, o["currency"])
+    event = audit.build_event("order.cancelled", request=request, actor=auth.user, target_type="order", target_id=o["_id"], reason=body.reason,
+                              before={"status": o["status"]}, after={"status": OS.CANCELLED.value}, verified_payments=held)
+    text = body.reason + (f"\n\nPayments received ({held} {o['currency']}) will be refunded; you will be told when the refund is sent."
+                          if verified > 0 else "")
+    after = [followups.spec("order.release_stock", order_id=o["_id"], note=body.reason),
+             *followups.org_notice(o["organization_id"], kind="order.cancelled", level="warning", title=f"Order {o['reference']} was cancelled",
+                                   body=text, link=f"/portal/orders/{o['_id']}")]
+    if verified > 0:
+        after += followups.staff_notice(await staff_with(db, Permission.PAYMENTS_REFUND), exclude=auth.user["_id"], kind="order.refund_due",
+                                        level="action", title=f"Refund due: {o['reference']} was cancelled",
+                                        body=f"Verified payments of {held} {o['currency']} are held for a cancelled order.",
+                                        link=f"/admin/payments?order_id={o['_id']}")
+    updated = await audited.apply(
+        db, "orders", query={"_id": o["_id"], "status": {"$in": sorted(orders.CANCELLABLE)}},
+        update={"$set": {"status": OS.CANCELLED.value, "closed_at": now, "updated_at": now}, "$inc": {"version": 1},
+                "$push": {"history": {"status": OS.CANCELLED.value, "note": body.reason, "actor_id": auth.user["_id"], "at": now}}},
+        event=event, follow_ups=after)
+    if updated is None:
+        raise ApiError(409, "invalid_transition", "This order has changed. Reload it.")
+    await followups.run_due(db, settings, source_id=o["_id"])
+    return {"order": await _order_detail(db, updated, auth), "refund_due": held if verified > 0 else None}
 
 
 # ---------------------------------------------------------------- payments (shared with the buyer portal)
@@ -363,7 +395,7 @@ async def record_payment(db, settings: Settings, request: Request, order: dict[s
             "_id": payment_id, "reference": await next_reference(db, "PAY"), "order_id": current["_id"],
             "organization_id": current["organization_id"], "amount": money.to_bson(amount), "currency": current["currency"],
             "payment_date": orders.as_datetime(body.payment_date), "method": body.method, "transaction_reference": body.transaction_reference,
-            "status": PS.PENDING.value, "source": source, "recorded_by": actor["_id"], "note": body.note, "verification": None, "rejection": None,
+            "transaction_reference_key": bank_refs.key(body.transaction_reference), "status": PS.PENDING.value, "source": source, "recorded_by": actor["_id"], "note": body.note, "verification": None, "rejection": None,
             "client_token": body.client_token,
             "history": [{"status": PS.PENDING.value, "note": body.note, "actor_id": actor["_id"], "at": now}], "created_at": now, "updated_at": now,
         }
@@ -585,8 +617,18 @@ async def get_payment(payment_id: str, db: DbDep, auth: ViewPayments) -> dict:
     blocked = _void_blocked(p, auth)
     view["can_void"] = blocked is None
     view["void_blocked"] = blocked if Permission.PAYMENTS_VOID in auth.permissions and p["status"] == PS.PENDING else None
-    view["history"] = [{"status": h["status"], "note": h.get("note"), "actor": names.get(h.get("actor_id")), "at": accounts.iso(h["at"])}
-                       for h in p["history"]]
+    # P5-D: other payments quoting the same transaction reference, for the verifier to check (a warning, not a block).
+    view["duplicate_warnings"] = await bank_refs.warnings(db, p) if p["status"] == PS.PENDING else []
+    # P6: refunds against this payment (the payment itself is never changed by them).
+    rows = [r async for r in db.refunds.find({"payment_id": p["_id"]}).sort("created_at", -1)]
+    rnames = await _names(db, {x for r in rows for x in (r["requested_by"], r.get("decided_by"), (r.get("paid") or {}).get("by"),
+                                                       *(h.get("actor_id") for h in r.get("history", [])))})
+    view["refunds"] = [refunds.view(r, rnames) for r in rows]
+    view["refund_eligible"] = money.money_str(refunds.eligible(p), p["currency"])
+    view["refunded"] = money.money_str(refunds.refunded(p), p["currency"])
+    view["can_refund"] = Permission.PAYMENTS_REFUND in auth.permissions and refunds.eligible(p) > 0
+    view["history"] = [{"status": h["status"], "note": h.get("note"), "actor": names.get(h.get("actor_id")), "at": accounts.iso(h["at"]),
+                        "refund_status": h.get("refund_status")} for h in p["history"]]
     if o:
         view["buyer"] = (o.get("buyer") or {}).get("legal_name")
         view["order"].update(status=o["status"], total=money.money_str(money.from_bson(o["total"]), o["currency"]))
@@ -625,6 +667,13 @@ async def verify_payment(payment_id: str, body: PaymentVerifyIn, request: Reques
     p = await _get(db, "payments", payment_id, "Payment")
     await _refuse_own_review(db, request, auth, p, "payment.verify_refused")
     o = await db.orders.find_one({"_id": p["order_id"]})
+    if p["status"] == PS.PENDING and o and o["status"] in {OS.CANCELLED, OS.REJECTED}:
+        await audit.record(db, "payment.verify_refused", request=request, actor=auth.user, target_type="payment", target_id=p["_id"],
+                           reason="order_closed", order=o["reference"], order_status=o["status"])
+        raise ApiError(409, "order_closed", f"Order {o['reference']} is {o['status']}: its payments can no longer be verified. Reject or void "
+                                            "this payment instead.")
+    if p["status"] == PS.PENDING:
+        await _refuse_duplicate_transfer(db, request, auth, p, body.bank_reference)
     now = datetime.now(UTC)
     event = audit.build_event("payment.verified", request=request, actor=auth.user, target_type="payment", target_id=p["_id"],
                               before={"status": PS.PENDING.value}, after={"status": PS.VERIFIED.value},
@@ -639,11 +688,31 @@ async def verify_payment(payment_id: str, body: PaymentVerifyIn, request: Reques
                                  body=f"We have confirmed your payment of {amount} {p['currency']} (reference {p['reference']})."
                                       + (" The order is now fully paid." if paid else ""),
                                  link=f"/portal/orders/{o['_id']}")
-    p = await _payment_transition(db, p, PS.VERIFIED, auth.user, {"verification": {
-        "by": auth.user["_id"], "at": now, "bank_reference": body.bank_reference,
-        "received_on": orders.as_datetime(body.received_on), "note": body.note}}, body.note, now=now, event=event, follow_ups=after)
+    try:
+        p = await _payment_transition(db, p, PS.VERIFIED, auth.user, {"verification": {
+            "by": auth.user["_id"], "at": now, "bank_reference": body.bank_reference, "bank_reference_key": bank_refs.key(body.bank_reference),
+            "received_on": orders.as_datetime(body.received_on), "note": body.note}}, body.note, now=now, event=event, follow_ups=after)
+    except DuplicateKeyError:  # another verification with the same bank reference won the race (unique index): nothing stored
+        await _refuse_duplicate_transfer(db, request, auth, p, body.bank_reference)
+        raise ApiError(409, "duplicate_bank_transfer", "This bank reference was just used to verify another payment.") from None
     await followups.run_due(db, settings, source_id=p["_id"])
     return await get_payment(payment_id, db, auth)
+
+
+async def _refuse_duplicate_transfer(db, request: Request, auth: Auth, p: dict[str, Any], bank_reference: str) -> None:
+    """P5-D: one bank transfer verifies one payment. Refuse (and audit) a verification whose bank reference already
+    verified another payment. No override exists: that authority is a business decision not yet made (app/bank_refs.py)."""
+    holders = await bank_refs.verified_with_bank_reference(db, bank_reference, exclude=p["_id"])
+    if not holders:
+        return
+    held = holders[0]
+    await audit.record(db, "payment.verify_refused", request=request, actor=auth.user, target_type="payment", target_id=p["_id"],
+                       reason="duplicate_bank_reference", bank_reference=bank_reference, already_verifies=held["reference"],
+                       other_payment_id=str(held["_id"]))
+    raise ApiError(409, "duplicate_bank_transfer",
+                   f"Bank reference {bank_reference} already verifies payment {held['reference']}. One bank transfer can verify only "
+                   "one payment: check the bank statement for this payment's own transfer.",
+                   reasons=[f"{h['reference']}: {(h.get('verification') or {}).get('bank_reference')}" for h in holders])
 
 
 @router.post("/payments/{payment_id}/reject")
@@ -691,6 +760,73 @@ async def void_payment(payment_id: str, body: ReasonIn, request: Request, db: Db
     return await get_payment(payment_id, db, auth)
 
 
+# ---------------------------------------------------------------- refunds (P6, app/refunds.py)
+
+
+async def _refund(db, refund_id: str) -> dict[str, Any]:
+    return await _get(db, "refunds", refund_id, "Refund")
+
+
+async def _refund_detail(db, r: dict[str, Any]) -> dict[str, Any]:
+    names = await _names(db, {r["requested_by"], r.get("decided_by"), (r.get("paid") or {}).get("by"),
+                              *(h.get("actor_id") for h in r.get("history", []))})
+    return {"refund": refunds.view(r, names)}
+
+
+@router.get("/refunds")
+async def list_refunds(db: DbDep, auth: ViewPayments, status: Annotated[str | None, Query(pattern="^(requested|approved|rejected|cancelled|paid)$")] = None,
+                       order_id: Annotated[str | None, Query(pattern="^[0-9a-f]{24}$")] = None) -> dict:
+    query: dict[str, Any] = {}
+    if status:
+        query["status"] = status
+    if order_id:
+        query["order_id"] = ObjectId(order_id)
+    rows = [r async for r in db.refunds.find(query).sort("created_at", -1).limit(200)]
+    names = await _names(db, {x for r in rows for x in (r["requested_by"], r.get("decided_by"))})
+    return {"items": [refunds.view(r, names) for r in rows]}
+
+
+@router.get("/refunds/{refund_id}")
+async def get_refund(refund_id: str, db: DbDep, auth: ViewPayments) -> dict:
+    return await _refund_detail(db, await _refund(db, refund_id))
+
+
+@router.post("/payments/{payment_id}/refunds", status_code=201)
+async def request_refund(payment_id: str, body: RefundIn, request: Request, db: DbDep, settings: SettingsDep, auth: RefundPayments) -> dict:
+    p = await _get(db, "payments", payment_id, "Payment")
+    o = await db.orders.find_one({"_id": p["order_id"]}, {"reference": 1})
+    doc = await refunds.request(db, p, o, amount=body.value, reason=body.reason, actor=auth.user, req=request)
+    await followups.run_due(db, settings, source_id=p["_id"])
+    stored = await db.refunds.find_one({"_id": doc["_id"]})
+    return await _refund_detail(db, stored or doc)
+
+
+async def _after_refund_step(db, settings, r: dict[str, Any]) -> dict:
+    await followups.run_due(db, settings, source_id=r["payment_id"])
+    return await _refund_detail(db, await _refund(db, str(r["_id"])))
+
+
+@router.post("/refunds/{refund_id}/decision")
+async def decide_refund(refund_id: str, body: RefundDecisionIn, request: Request, db: DbDep, settings: SettingsDep, auth: RefundPayments) -> dict:
+    r = await _refund(db, refund_id)
+    await refunds.decide(db, r, approve=body.decision == "approve", note=body.note, actor=auth.user, req=request)
+    return await _after_refund_step(db, settings, r)
+
+
+@router.post("/refunds/{refund_id}/cancel")
+async def cancel_refund(refund_id: str, body: ReasonIn, request: Request, db: DbDep, settings: SettingsDep, auth: RefundPayments) -> dict:
+    r = await _refund(db, refund_id)
+    await refunds.cancel(db, r, reason=body.reason, actor=auth.user, req=request)
+    return await _after_refund_step(db, settings, r)
+
+
+@router.post("/refunds/{refund_id}/paid")
+async def refund_paid(refund_id: str, body: RefundPaidIn, request: Request, db: DbDep, settings: SettingsDep, auth: RefundPayments) -> dict:
+    r = await _refund(db, refund_id)
+    await refunds.mark_paid(db, r, bank_reference=body.bank_reference, paid_on=body.paid_on, note=body.note, actor=auth.user, req=request)
+    return await _after_refund_step(db, settings, r)
+
+
 # ---------------------------------------------------------------- shipments
 
 
@@ -725,18 +861,25 @@ async def _shipment_detail(db, s: dict[str, Any], auth: Auth) -> dict[str, Any]:
 
 
 @router.post("/orders/{order_id}/shipments", status_code=201)
-async def create_shipment(order_id: str, body: ShipmentCreateIn, request: Request, db: DbDep, auth: ManageShipments) -> dict:
+async def create_shipment(order_id: str, body: ShipmentCreateIn, request: Request, db: DbDep, settings: SettingsDep,
+                          auth: ManageShipments) -> dict:
+    """Prepare the order's shipment (P5-E: crash-safe and idempotent). The order's move into fulfilment is the deciding,
+    audited change (app/audited.py); the shipment, with a fixed id, and its audit event are its follow-up
+    (app/followups.py), stored together with it and created right after, or by recovery if the request stops in between.
+    A unique index allows one open shipment per order, and a repeat finds the order already in fulfilment."""
     o = await _get(db, "orders", order_id, "Order")
+    existing = await db.shipments.find_one({"order_id": o["_id"], "status": {"$ne": SS.CANCELLED.value}}, {"_id": 1})
+    if existing:
+        raise ApiError(409, "shipment_exists", f"This order already has an open shipment ({existing['_id']}).")
     if o["status"] != OS.APPROVED:
         raise ApiError(409, "not_approved", "A shipment can only be prepared for an order with every approval given.")
-    if await db.shipments.find_one({"order_id": o["_id"], "status": {"$ne": SS.CANCELLED.value}}):
-        raise ApiError(409, "shipment_exists", "This order already has an open shipment.")
     now = datetime.now(UTC)
     lines = [{"product_id": line["product_id"], "product": line["product"], "batch_id": a["batch_id"], "batch_number": a["batch_number"],
               "expiry_date": a["expiry_date"], "quantity": a["quantity"], "unit": line["unit"], "reservation_id": a["reservation_id"]}
              for line in o["lines"] for a in line["allocations"]]
     s = {
-        "organization_id": o["organization_id"], "order_id": o["_id"], "reference": await next_reference(db, "SH"), "status": SS.PENDING.value,
+        "_id": ObjectId(), "organization_id": o["organization_id"], "order_id": o["_id"], "open_order_id": o["_id"],
+        "reference": await next_reference(db, "SH"), "status": SS.PENDING.value,
         "destination": {"country": o["destination_country"], "location": o.get("delivery_location")},
         "shipping_method": body.shipping_method, "carrier": body.carrier, "tracking_reference": None, "dispatch_date": None,
         "eta": orders.as_datetime(body.eta) if body.eta else None, "delivered_at": None, "delay_reason": None, "lines": lines,
@@ -744,16 +887,30 @@ async def create_shipment(order_id: str, body: ShipmentCreateIn, request: Reques
         "last_event": {"description": STATUS_TEXT[SS.PENDING], "location": None, "at": now},
         "created_by": auth.user["_id"], "version": 1, "created_at": now, "updated_at": now,
     }
-    moved = await db.orders.update_one(
-        {"_id": o["_id"], "status": OS.APPROVED.value},
-        {"$set": {"status": OS.IN_FULFILMENT.value, "updated_at": now}, "$inc": {"version": 1},
-         "$push": {"history": {"status": OS.IN_FULFILMENT.value, "note": "Shipment created.", "actor_id": auth.user["_id"], "at": now}}})
-    if moved.matched_count == 0:
-        raise ApiError(409, "invalid_transition", "This order has changed. Reload it and try again.")
-    s["_id"] = (await db.shipments.insert_one(s)).inserted_id
-    await audit.record(db, "shipment.created", request=request, actor=auth.user, target_type="shipment", target_id=s["_id"], order=o["reference"])
-    await audit.record(db, "order.in_fulfilment", request=request, actor=auth.user, target_type="order", target_id=o["_id"], shipment=s["reference"])
-    return {"shipment": await _shipment_detail(db, s, auth)}
+    ev_order = audit.build_event("order.in_fulfilment", request=request, actor=auth.user, target_type="order", target_id=o["_id"],
+                                 before={"status": OS.APPROVED.value}, after={"status": OS.IN_FULFILMENT.value}, shipment=s["reference"])
+    ev_ship = audit.build_event("shipment.created", request=request, actor=auth.user, target_type="shipment", target_id=s["_id"],
+                                order=o["reference"])
+    await shipment_checkpoint("before_order_update")
+    moved = await audited.apply(
+        db, "orders", query={"_id": o["_id"], "status": OS.APPROVED.value},
+        update={"$set": {"status": OS.IN_FULFILMENT.value, "updated_at": now}, "$inc": {"version": 1},
+                "$push": {"history": {"status": OS.IN_FULFILMENT.value, "note": "Shipment created.", "actor_id": auth.user["_id"], "at": now}}},
+        event=ev_order, follow_ups=[followups.spec("record.insert", collection="shipments", document=s, event=ev_ship)])
+    if moved is None:
+        raise ApiError(409, "invalid_transition", "This order has changed (another shipment may have been created). Reload it.")
+    await shipment_checkpoint("after_order_update")
+    await followups.run_due(db, settings, source_id=o["_id"])
+    created = await db.shipments.find_one({"_id": s["_id"]})
+    if created is None:
+        raise ApiError(503, "shipment_pending", "The order is now in fulfilment and its shipment is being created. It will appear "
+                                                "shortly; do not create another one.")
+    return {"shipment": await _shipment_detail(db, created, auth)}
+
+
+async def shipment_checkpoint(point: str) -> None:
+    """A named point in shipment creation. Does nothing; tests replace it to simulate a crash there."""
+    return None
 
 
 @router.get("/shipments")
@@ -801,7 +958,9 @@ async def update_shipment(shipment_id: str, body: ShipmentUpdateIn, request: Req
         changes["eta"] = orders.as_datetime(changes["eta"])
     if s["status"] in {SS.DISPATCHED, SS.IN_TRANSIT, SS.DELAYED} and ({"shipping_method", "carrier"} & set(changes)):
         raise ApiError(409, "invalid_state", "The carrier and method cannot change after dispatch.")
-    updated = await db.shipments.find_one_and_update({"_id": s["_id"], "version": body.version},
+    if s.get("dispatch_intent"):
+        raise ApiError(409, "dispatch_in_progress", "This shipment is being dispatched. Reload it in a moment.")
+    updated = await db.shipments.find_one_and_update({"_id": s["_id"], "version": body.version, **dispatch.NO_INTENT},
                                                      {"$set": {**changes, "updated_at": datetime.now(UTC)}, "$inc": {"version": 1}},
                                                      return_document=ReturnDocument.AFTER)
     if updated is None:
@@ -812,10 +971,19 @@ async def update_shipment(shipment_id: str, body: ShipmentUpdateIn, request: Req
 
 @router.post("/shipments/{shipment_id}/status")
 async def shipment_status(shipment_id: str, body: ShipmentStatusIn, request: Request, db: DbDep, settings: SettingsDep, auth: ManageShipments) -> dict:
+    """Move a shipment along its lifecycle. Every change is stored with its audit event (app/audited.py); the order's own
+    change (shipped, delivered, back to approved) and the buyer's notice follow durably (app/followups.py). Dispatch is
+    atomic and recoverable (app/dispatch.py)."""
     s = await _get(db, "shipments", shipment_id, "Shipment")
     target = SS(body.status)
+    if target == SS.DISPATCHED and s.get("dispatch_intent"):
+        s = await dispatch.settle_before_dispatch(db, s)
+    if target == SS.DISPATCHED and s["status"] == SS.DISPATCHED and body.client_token and s.get("dispatch_client_token") == body.client_token:
+        return {"shipment": await _shipment_detail(db, s, auth), "replayed": True}  # a repeated request: already done
     if target not in TRANSITIONS.get(s["status"], set()):
         raise ApiError(409, "invalid_transition", f"A shipment that is {s['status'].replace('_', ' ')} cannot become {target.value.replace('_', ' ')}.")
+    if s.get("dispatch_intent"):
+        raise ApiError(409, "dispatch_in_progress", "This shipment is being dispatched. Reload it in a moment.")
     o = await db.orders.find_one({"_id": s["order_id"]})
     docs = await _documents_on_file(db, s["_id"])
     now = datetime.now(UTC)
@@ -840,40 +1008,61 @@ async def shipment_status(shipment_id: str, body: ShipmentStatusIn, request: Req
             raise ApiError(409, "payment_required", f"Verified payments must reach {what} before dispatch.")
         if not s.get("tracking_reference"):
             raise ApiError(409, "not_ready", "Add the tracking reference (air waybill, bill of lading or consignment number) first.")
-        for line in s["lines"]:  # stock leaves the warehouse: each reservation becomes a dispatch movement in the ledger
-            await inventory.dispatch_reservation(db, line["reservation_id"], shipment=s, actor=auth.user)
-        set_fields["dispatch_date"] = orders.as_datetime(body.dispatch_date) if body.dispatch_date else now
+        day = body.dispatch_date or now.date()
+        blocked = await dispatch.problems(db, s, o, on=day)
+        if blocked:
+            # The checks read stock that a concurrent dispatch of this shipment may be moving right now: if the shipment
+            # changed since it was read, that dispatch (not a stock problem) is the answer, and no refusal is audited.
+            fresh = await db.shipments.find_one({"_id": s["_id"]}, {"status": 1, "version": 1, "dispatch_intent": 1})
+            if fresh is None or fresh.get("dispatch_intent") or fresh["status"] != s["status"] or fresh.get("version") != s.get("version"):
+                raise ApiError(409, "dispatch_in_progress", "This shipment is being dispatched by another request. Reload it.")
+            await audit.record(db, "shipment.dispatch_refused", request=request, actor=auth.user, target_type="shipment",
+                               target_id=s["_id"], order=o["reference"], reasons=blocked[:20])
+            noun = "check fails" if len(blocked) == 1 else "checks fail"
+            raise ApiError(409, "dispatch_blocked", f"Dispatch is blocked: {len(blocked)} stock {noun}.", reasons=blocked)
+        set_fields["dispatch_date"] = orders.as_datetime(day)
+        set_fields["dispatch_client_token"] = body.client_token
     if body.eta:
         set_fields["eta"] = orders.as_datetime(body.eta)
     if target == SS.DELAYED:
         set_fields["delay_reason"] = body.note
     if target == SS.DELIVERED:
         set_fields["delivered_at"] = now
+    if target == SS.CANCELLED:
+        set_fields["open_order_id"] = None  # frees the order for a new shipment
     description = STATUS_TEXT[target] + (f": {body.note}" if body.note else "")
     set_fields["last_event"] = {"description": description[:300], "location": body.location, "at": now}
-    updated = await db.shipments.find_one_and_update(
-        {"_id": s["_id"], "status": s["status"]},
-        {"$set": set_fields, "$inc": {"version": 1},
-         "$push": {"events": {"status": target.value, "at": now, "note": body.note, "location": body.location, "actor_id": auth.user["_id"]}}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if updated is None:
-        raise ApiError(409, "invalid_transition", "This shipment has changed. Reload it.")
+    entry = {"status": target.value, "at": now, "note": body.note, "location": body.location, "actor_id": auth.user["_id"]}
+    event = audit.build_event(f"shipment.{target.value}", request=request, actor=auth.user, target_type="shipment", target_id=s["_id"],
+                              before={"status": s["status"]}, after={"status": target.value}, note=body.note, order=o["reference"])
+    after: list[dict[str, Any]] = []
     order_change = {SS.DISPATCHED: (OS.SHIPPED, OS.IN_FULFILMENT), SS.DELIVERED: (OS.DELIVERED, OS.SHIPPED),
                     SS.CANCELLED: (OS.APPROVED, OS.IN_FULFILMENT)}.get(target)
     if order_change:
         new, old = order_change
-        await db.orders.update_one(
-            {"_id": o["_id"], "status": old.value},
-            {"$set": {"status": new.value, "updated_at": now, **({"closed_at": now} if new == OS.DELIVERED else {})}, "$inc": {"version": 1},
-             "$push": {"history": {"status": new.value, "note": f"Shipment {s['reference']}: {STATUS_TEXT[target].lower()}.",
-                                   "actor_id": auth.user["_id"], "at": now}}})
-        await audit.record(db, f"order.{new.value}", request=request, actor=auth.user, target_type="order", target_id=o["_id"], shipment=s["reference"])
-    await audit.record(db, f"shipment.{target.value}", request=request, actor=auth.user, target_type="shipment", target_id=s["_id"], note=body.note)
+        ev_order = audit.build_event(f"order.{new.value}", request=request, actor=auth.user, target_type="order", target_id=o["_id"],
+                                     before={"status": old.value}, after={"status": new.value}, shipment=s["reference"])
+        after.append(followups.spec(
+            "record.transition", collection="orders", id=o["_id"], expect=[old.value], to=new.value, history_field="history",
+            set={"closed_at": now} if new == OS.DELIVERED else {},
+            entry={"status": new.value, "note": f"Shipment {s['reference']}: {STATUS_TEXT[target].lower()}.", "actor_id": auth.user["_id"],
+                   "at": now, "audit_id": ev_order["_id"]},
+            event=ev_order))
     if target in {SS.DISPATCHED, SS.IN_TRANSIT, SS.DELAYED, SS.DELIVERED}:
-        tracking = f"\nTracking: {updated.get('carrier')} {updated.get('tracking_reference')}" if updated.get("tracking_reference") else ""
-        await _email_org(db, settings, s["organization_id"], f"Shipment {s['reference']}: {STATUS_TEXT[target].lower()}", description + tracking,
-                         f"/portal/shipments/{s['_id']}", level="warning" if target == SS.DELAYED else "info", kind=f"shipment.{target.value}")
+        tracking = f"\nTracking: {s.get('carrier')} {s.get('tracking_reference')}" if s.get("tracking_reference") else ""
+        after += followups.org_notice(s["organization_id"], kind=f"shipment.{target.value}", level="warning" if target == SS.DELAYED else "info",
+                                      title=f"Shipment {s['reference']}: {STATUS_TEXT[target].lower()}", body=description + tracking,
+                                      link=f"/portal/shipments/{s['_id']}")
+    if target == SS.DISPATCHED:
+        updated = await dispatch.run(db, s, actor=auth.user, client_token=body.client_token, set_fields=set_fields, entry=entry,
+                                     event=event, follow_ups=after)
+    else:
+        updated = await audited.apply(
+            db, "shipments", query={"_id": s["_id"], "status": s["status"], **dispatch.NO_INTENT},
+            update={"$set": set_fields, "$inc": {"version": 1}, "$push": {"events": entry}}, event=event, follow_ups=after)
+        if updated is None:
+            raise ApiError(409, "invalid_transition", "This shipment has changed. Reload it.")
+    await followups.run_due(db, settings, source_id=s["_id"])
     return {"shipment": await _shipment_detail(db, updated, auth)}
 
 

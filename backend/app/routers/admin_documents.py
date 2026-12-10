@@ -166,9 +166,7 @@ async def download_document(document_id: str, request: Request, db: DbDep, auth:
 @router.post("/documents/{document_id}/verify")
 async def verify_document(document_id: str, body: DocumentVerifyIn, request: Request, db: DbDep, auth: StaffAuth) -> dict:
     doc = await _doc(db, document_id, auth)
-    updated = await registry.verify(db, doc, body.decision, body.note, auth.user, auth.permissions)
-    await audit.record(db, f"document.{body.decision}", request=request, actor=auth.user, target_type="document", target_id=doc["_id"],
-                       before=registry.snapshot(doc), after=registry.snapshot(updated), reason=body.note)
+    await registry.verify(db, doc, body.decision, body.note, auth.user, auth.permissions, request=request)  # audited (P6)
     return await get_document(document_id, db, auth)
 
 

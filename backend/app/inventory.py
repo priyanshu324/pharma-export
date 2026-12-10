@@ -17,18 +17,21 @@ How quantities stay correct
   per-location stock or the active reservations.
 """
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import PyMongoError
 
 from .catalogue import Viewer, sellable_batch_query, today
 from .domain import ALLOCATABLE_LOCATION_TYPES, BatchStatus, QualityStatus
 from .errors import ApiError
 
 NEAR_EXPIRY_DAYS = 180
+log = logging.getLogger("app.inventory")
 
 
 def _actor(actor: dict[str, Any] | None) -> ObjectId | None:
@@ -176,13 +179,17 @@ async def transfer(db: AsyncDatabase, batch_id: ObjectId, from_id: ObjectId, to_
 
 
 async def adjust(db: AsyncDatabase, batch_id: ObjectId, location_id: ObjectId, delta: int, *, reason: str, note: str,
-                 actor: dict[str, Any] | None) -> dict[str, Any]:
+                 actor: dict[str, Any] | None, event: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Adjust a location's stock. With an audit `event` (P6: every adjustment made by staff) the quantity change, its
+    ledger entry and its audit event are stored together (`_adjust_audited`)."""
     if delta == 0:
         raise ApiError(422, "validation_error", "An adjustment must change the quantity.", fields={"delta": "Enter a non-zero quantity."})
     await _batch(db, batch_id)
     loc = await _location(db, location_id)
     await _ensure_slot(db, batch_id, loc)
     guard = {} if delta > 0 else {"stock": {"$elemMatch": {"location_id": location_id, "available": {"$gte": -delta}}}}
+    if event is not None:
+        return await _adjust_audited(db, batch_id, location_id, delta, guard=guard, reason=reason, note=note, actor=actor, event=event)
     entry = await _apply(
         db, batch_id, guard=guard,
         inc={"on_hand": delta, "quantity_available": delta, "stock.$[s].on_hand": delta, "stock.$[s].available": delta},
@@ -194,6 +201,127 @@ async def adjust(db: AsyncDatabase, batch_id: ObjectId, location_id: ObjectId, d
     if entry is None:
         raise _short("Only unreserved stock can be written off. Release reservations first.")
     return entry
+
+
+ADJUST_ACTION = "stock.adjusted"
+
+
+async def _adjust_audited(db: AsyncDatabase, batch_id: ObjectId, location_id: ObjectId, delta: int, *, guard: dict[str, Any],
+                          reason: str, note: str, actor: dict[str, Any] | None, event: dict[str, Any]) -> dict[str, Any]:
+    """P6 (L4 for stock adjustments): the batch change, its ledger entry and its audit event are never separated.
+
+    The batch is read first and the update is guarded on its `ledger_seq`, so the ledger entry (sequence number and
+    balances) is fully known before anything is written. On a replica set the three writes are one transaction. On
+    standalone MongoDB the batch update also stores a `pending_audit` marker holding the event and the ledger entry (one
+    atomic single-document write); then the audit event, then the ledger entry are inserted (both with fixed ids) and the
+    marker is removed. If the audit insert fails the change is undone (only while the batch is exactly as it left it) and
+    the answer is 503; a marker left by a crash is completed by `recover_adjustments` (startup, maintenance, the
+    recover-audits command), which only ever inserts the event and the entry with their fixed ids."""
+    from . import audit, audited
+
+    if event.get("action") != ADJUST_ACTION or (event.get("target") or {}).get("id") != batch_id:
+        raise ValueError("an adjustment's audit event must be stock.adjusted for this batch")
+    for _attempt in range(6):
+        before = await db.batches.find_one({"_id": batch_id})
+        if before.get("pending_audit"):
+            if await recover_adjustment(db, before) != "recovered":
+                raise audited.RecoveryBlockedError()
+            continue
+        seq, now, movement_id = before.get("ledger_seq", 0) + 1, datetime.now(UTC), ObjectId()
+        expected = {**before, "on_hand": before["on_hand"] + delta, "quantity_available": before["quantity_available"] + delta}
+        entry = {"_id": movement_id, "batch_id": batch_id, "product_id": before["product_id"], "seq": seq, "location_id": location_id,
+                 "to_location_id": None, "reference": None, "type": "adjustment", "quantity": abs(delta), "delta_on_hand": delta,
+                 "delta_reserved": 0, "reason": reason, "note": note, "balance_after": balances(expected), "actor_id": _actor(actor),
+                 "audit_id": event["_id"], "is_demo": before.get("is_demo", False), "created_at": now}
+        query = {"_id": batch_id, "on_hand": {"$exists": True}, "ledger_seq": before.get("ledger_seq"), "pending_audit": {"$exists": False},
+                 **guard}
+        inc = {"on_hand": delta, "quantity_available": delta, "stock.$[s].on_hand": delta, "stock.$[s].available": delta, "ledger_seq": 1}
+        filters = [{"s.location_id": location_id}]
+        if await audited.supports_transactions(db):
+            async def body(session: Any) -> bool:
+                if await db.batches.find_one_and_update(query, {"$inc": inc, "$set": {"last_movement_id": movement_id, "updated_at": now}},
+                                                        array_filters=filters, session=session) is None:
+                    return False
+                await db.stock_movements.insert_one(entry, session=session)
+                await audited._insert_audit(db, event, session)
+                return True
+            try:
+                async with db.client.start_session() as session:
+                    done = await session.with_transaction(body)
+            except ApiError:
+                raise
+            except PyMongoError:
+                raise audit.AuditWriteError() from None
+        else:
+            marker = {"id": event["_id"], "action": ADJUST_ACTION, "at": now, "status": None, "version": None, "event": event,
+                      "movement": entry, "previous_movement_id": before.get("last_movement_id")}
+            done = await db.batches.find_one_and_update(
+                query, {"$inc": inc, "$set": {"last_movement_id": movement_id, "updated_at": now, "pending_audit": marker}},
+                array_filters=filters) is not None
+            if done:
+                try:
+                    await audited._insert_audit(db, event)
+                except audit.AuditWriteError:
+                    undo = {"$inc": {k: -v for k, v in inc.items()}, "$unset": {"pending_audit": ""},
+                            "$set": {"last_movement_id": before.get("last_movement_id"), "updated_at": before.get("updated_at", now)}}
+                    undone = await db.batches.update_one({"_id": batch_id, "pending_audit.id": event["_id"], "ledger_seq": seq}, undo,
+                                                         array_filters=filters)
+                    if undone.modified_count == 1:
+                        raise
+                    await audited.alert(db, "batches", batch_id, marker, "rollback was not possible after the audit write failed")
+                    raise audited.AuditPendingError() from None
+                await _finish_adjustment(db, batch_id, marker)
+        if done:
+            return entry
+        current = await db.batches.find_one({"_id": batch_id}, {"ledger_seq": 1, "pending_audit": 1})
+        if current.get("ledger_seq") == before.get("ledger_seq") and not current.get("pending_audit"):
+            raise _short("Only unreserved stock can be written off. Release reservations first.")
+        # Another movement of this batch came first: read it again and retry.
+    raise ApiError(409, "conflict", "This batch is changing quickly. Try the adjustment again.")
+
+
+async def _finish_adjustment(db: AsyncDatabase, batch_id: ObjectId, marker: dict[str, Any]) -> None:
+    from pymongo.errors import DuplicateKeyError
+
+    try:
+        await db.stock_movements.insert_one(marker["movement"])
+    except DuplicateKeyError:
+        pass  # stored by an earlier attempt or by recovery (fixed id)
+    await db.batches.update_one({"_id": batch_id, "pending_audit.id": marker["id"]}, {"$unset": {"pending_audit": ""}})
+
+
+async def recover_adjustment(db: AsyncDatabase, batch: dict[str, Any]) -> str:
+    """Complete one adjustment whose writer stopped after the batch change: store its audit event and its ledger entry
+    (fixed ids) and remove the marker. A marker that does not describe an adjustment of this batch is left, with an alert."""
+    from . import audit, audited
+
+    m = batch.get("pending_audit")
+    problem = None
+    if not isinstance(m, dict) or not isinstance(m.get("event"), dict) or not isinstance(m.get("movement"), dict):
+        problem = "the marker is malformed"
+    elif m.get("action") != ADJUST_ACTION or m["event"].get("action") != ADJUST_ACTION or m["event"].get("_id") != m.get("id"):
+        problem = "the marker is not a stock adjustment"
+    elif (m["event"].get("target") or {}).get("id") != batch["_id"] or m["movement"].get("batch_id") != batch["_id"]:
+        problem = "the marker belongs to another batch"
+    elif m["movement"].get("audit_id") != m["id"] or not isinstance(batch.get("ledger_seq"), int) or batch["ledger_seq"] < m["movement"].get("seq", 0):
+        problem = "the batch's ledger is behind the marker's entry"
+    if problem:
+        await audited.alert(db, "batches", batch["_id"], m if isinstance(m, dict) else None, problem)
+        return "invalid"
+    try:
+        await audit.insert_event(db, m["event"])
+        await _finish_adjustment(db, batch["_id"], m)
+    except PyMongoError:
+        log.error("stock adjustment recovery failed batch=%s", batch["_id"], exc_info=True)
+        return "failed"
+    return "recovered"
+
+
+async def recover_adjustments(db: AsyncDatabase, *, limit: int = 500) -> dict[str, int]:
+    counts = {"recovered": 0, "invalid": 0, "failed": 0}
+    async for b in db.batches.find({"pending_audit": {"$exists": True}}).limit(limit):
+        counts[await recover_adjustment(db, b)] += 1
+    return counts
 
 
 async def reserve(db: AsyncDatabase, batch_id: ObjectId, location_id: ObjectId, quantity: int, *, purpose: str,
@@ -284,7 +412,8 @@ async def dispatch_reservation(db: AsyncDatabase, reservation_id: ObjectId, *, s
 # ---------------------------------------------------------------- FEFO allocation
 
 
-async def fefo_plan(db: AsyncDatabase, *, product_id: ObjectId, unit: str, quantity: int, market: str) -> tuple[list[dict[str, Any]], int]:
+async def fefo_plan(db: AsyncDatabase, *, product_id: ObjectId, unit: str, quantity: int, market: str,
+                    min_expiry: datetime | None = None) -> tuple[list[dict[str, Any]], int]:
     """First expiry, first out: earliest-expiring sellable batches first, then their allocatable locations.
 
     Returns (allocations, shortfall). Only released, in-date batches in the same unit, not restricted
@@ -292,6 +421,8 @@ async def fefo_plan(db: AsyncDatabase, *, product_id: ObjectId, unit: str, quant
     """
     query = {**sellable_batch_query(Viewer(is_staff=False, market=market)), "product_id": product_id, "unit": unit,
              "on_hand": {"$exists": True}}
+    if min_expiry is not None:  # the approved minimum shelf life for the destination (app/shelf_life.py)
+        query = {"$and": [query, {"expiry_date": {"$gte": min_expiry}}]}
     batches = [b async for b in db.batches.find(query).sort([("expiry_date", 1), ("batch_number", 1)])]
     loc_ids = {s["location_id"] for b in batches for s in b.get("stock", [])}
     locations = {loc["_id"]: loc async for loc in db.locations.find(
@@ -322,19 +453,23 @@ async def discrepancies(db: AsyncDatabase, batch_ids: list[ObjectId] | None = No
     if batch_ids is not None:
         query["_id"] = {"$in": batch_ids}
     batches = [b async for b in db.batches.find(query, {"batch_number": 1, "product_id": 1, "on_hand": 1, "reserved": 1,
-                                                        "quantity_available": 1, "stock": 1, "ledger_seq": 1})]
+                                                        "quantity_available": 1, "stock": 1, "ledger_seq": 1, "pending_dispatch": 1})]
     ids = [b["_id"] for b in batches]
     ledger = {r["_id"]: r async for r in await db.stock_movements.aggregate([
         {"$match": {"batch_id": {"$in": ids}}},
         {"$group": {"_id": "$batch_id", "count": {"$sum": 1}, "on_hand": {"$sum": "$delta_on_hand"}, "reserved": {"$sum": "$delta_reserved"}}},
     ])}
     held = {r["_id"]: r["quantity"] async for r in await db.stock_reservations.aggregate([
-        {"$match": {"batch_id": {"$in": ids}, "status": "active"}},
+        {"$match": {"batch_id": {"$in": ids}, "status": {"$in": ["active", "dispatching"]}}},  # dispatching: still held
         {"$group": {"_id": "$batch_id", "quantity": {"$sum": "$quantity"}}},
     ])}
     found = []
     for b in batches:
         problems = []
+        if b.get("pending_dispatch"):  # a dispatch is being applied (app/dispatch.py); its recovery completes or reverses it
+            found.append({"batch_id": b["_id"], "batch_number": b["batch_number"], "product_id": b["product_id"],
+                          "problems": ["a dispatch is in progress on this batch (it is completed or reversed automatically)"]})
+            continue
         led = ledger.get(b["_id"], {"count": 0, "on_hand": 0, "reserved": 0})
         if led["count"] != b["ledger_seq"]:
             problems.append(f"{b['ledger_seq']} movements applied but {led['count']} recorded in the ledger")

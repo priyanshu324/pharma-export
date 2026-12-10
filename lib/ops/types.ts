@@ -57,11 +57,30 @@ export type Payment = {
   voided_at?: string | null; void_reason?: string | null; voided_by?: string | null; rejected_at?: string | null; updated_at?: string;
   // payment detail only
   can_void?: boolean; void_blocked?: string | null;
-  history?: { status: string; note: string | null; actor: string | null; at: string }[];
+  /** P5-D: other pending or verified payments quoting the same transaction reference (a warning for the verifier). */
+  duplicate_warnings?: { kind: "same_transaction_reference"; payment_id: string; payment: string; status: string; order: string | null; same_order: boolean; transaction_reference: string }[];
+  /** P6: `refund_status` marks an entry that records a refund step (the payment itself stays verified). */
+  history?: { status: string; note: string | null; actor: string | null; at: string; refund_status?: string | null }[];
+  /** P6: refunds against this verified payment; what can still be refunded; what has been paid back. */
+  refunds?: Refund[];
+  refund_eligible?: string;
+  refunded?: string;
+  can_refund?: boolean;
   order_payments?: PaymentSummary;
   /** How this payment counts against the order's payment schedule ("if_verified": as it would once verified). */
   schedule_position?: { basis: "verified" | "if_verified" | "not_counted"; advance_portion: string; balance_portion: string } | null;
   audit?: { action: string; actor: string | null; at: string; reason: string | null }[];
+};
+
+/** P6: a refund of a verified payment (four eyes: requested, then approved or rejected by someone else, then paid). */
+export type Refund = {
+  id: string; reference: string; order_id: string; payment_id: string; payment_reference: string;
+  amount: string; currency: string; reason: string;
+  status: "requested" | "approved" | "rejected" | "cancelled" | "paid";
+  requested_by: string | null; requested_by_id: string; requested_at: string;
+  decided_by: string | null; decided_at: string | null; decision_note: string | null; version: number;
+  paid: { by: string | null; at: string; bank_reference: string; paid_on: string; note: string | null } | null;
+  history: { status: string; note: string | null; actor: string | null; at: string }[];
 };
 
 export type Shipment = {

@@ -13,16 +13,16 @@ Approval sequence (app.domain.APPROVAL_STEPS): sales -> compliance -> inventory 
   from whoever recorded them).
 """
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from collections.abc import Callable
 from typing import Any
 
-from bson import ObjectId
+from bson import Decimal128, ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 
-from . import audited, inventory, money, payment_terms
+from . import audited, inventory, money, payment_terms, shelf_life
 from .accounts import iso
 from .domain import APPROVAL_STEPS, PAYMENT_POLICIES, OrderStatus, PaymentStatus
 from .errors import ApiError
@@ -173,11 +173,18 @@ async def close(db: AsyncDatabase, order: dict[str, Any], target: OrderStatus, a
 
 async def proposal(db: AsyncDatabase, order: dict[str, Any]) -> list[dict[str, Any]]:
     lines = []
+    today = datetime.now(UTC).date()
     for index, line in enumerate(order["lines"]):
+        rule = await shelf_life.applicable_rule(db, market=order["destination_country"], product_id=line["product_id"], on=today)
+        floor = shelf_life.as_datetime(today + timedelta(days=rule["min_remaining_days"])) if rule else None
         plan, short = await inventory.fefo_plan(db, product_id=line["product_id"], unit=line["unit"], quantity=line["quantity"],
-                                                market=order["destination_country"])
+                                                market=order["destination_country"], min_expiry=floor)
         lines.append({"line_index": index, "product": line["product"], "quantity": line["quantity"], "unit": line["unit"],
-                      "allocations": plan, "shortfall": short})
+                      "allocations": plan, "shortfall": short,
+                      "shelf_life": {"configured": rule is not None, "min_remaining_days": rule["min_remaining_days"] if rule else None,
+                                     "rule": shelf_life.describe(rule) if rule else
+                                     "No approved minimum shelf-life rule: stock can be reserved, but dispatch stays blocked until "
+                                     "Compliance approves one."}})
     return lines
 
 
@@ -223,6 +230,10 @@ async def allocate(db: AsyncDatabase, order: dict[str, Any], requested: list[dic
             batch = await db.batches.find_one({"_id": ObjectId(a["batch_id"])}, {"product_id": 1, "unit": 1, "batch_number": 1, "expiry_date": 1})
             if batch is None or batch["product_id"] != line["product_id"] or batch["unit"] != line["unit"]:
                 raise ApiError(422, "validation_error", "Allocate batches of the ordered product, in the ordered unit.")
+            short_life = await shelf_life.batch_problem(db, market=order["destination_country"], batch=batch,
+                                                        on=datetime.now(UTC).date(), require_rule=False)
+            if short_life:
+                raise ApiError(409, "shelf_life", short_life)
             res = await inventory.reserve(db, batch["_id"], ObjectId(a["location_id"]), a["quantity"], purpose="order", actor=actor,
                                           order_id=order["_id"], reference=order["reference"], market=order["destination_country"])
             done.append({"line_index": a["line_index"], "reservation_id": res["_id"], "batch_id": batch["_id"],
@@ -286,7 +297,8 @@ async def payment_totals(db: AsyncDatabase, order: dict[str, Any]) -> tuple[Deci
     """The order's verified and pending payment totals."""
     sums = {r["_id"]: money.from_bson(r["amount"]) async for r in await db.payments.aggregate([
         {"$match": {"order_id": order["_id"], "status": {"$in": [PaymentStatus.VERIFIED.value, PaymentStatus.PENDING.value]}}},
-        {"$group": {"_id": "$status", "amount": {"$sum": "$amount"}}},
+        # P6: a verified payment counts net of the refunds paid out against it (app/refunds.py).
+        {"$group": {"_id": "$status", "amount": {"$sum": {"$subtract": ["$amount", {"$ifNull": ["$refunded", Decimal128("0")]}]}}}},
     ])}
     return sums.get(PaymentStatus.VERIFIED.value, Decimal(0)), sums.get(PaymentStatus.PENDING.value, Decimal(0))
 

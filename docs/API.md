@@ -206,6 +206,102 @@ quotation keep their own copy in `payment_schedule`, shown in `order.payments.sc
   the scheduled advance. Otherwise `409 payment_required`. Pending, rejected and voided payments never count.
 - **No amendment path.** No endpoint changes an order's schedule.
 
+## Dispatch, shelf life, bank transfers and shipment creation (P5-B to P5-E)
+
+- **Dispatch** (`POST /api/admin/shipments/{id}/status` with `status: "dispatched"`).
+  - Optional `client_token` (16-64 letters, digits, hyphens): repeating a dispatch that succeeded with the same
+    token returns `200` with `replayed: true` and moves nothing.
+  - Before anything moves, every line is checked again:
+    - the reservation is active, belongs to the order, and matches the batch and quantity;
+    - the batch holds it, is released, has quality approval, and has not expired on the dispatch date;
+    - the batch meets the approved minimum shelf life for the destination;
+    - country restrictions;
+    - shipped quantity equals the ordered quantity.
+    Any failure: `409 dispatch_blocked` with `reasons` (one line per problem). The attempt is audited as
+    `shipment.dispatch_refused`, and nothing moves.
+  - The dispatch moves all lines or none:
+    - on a replica set, one transaction;
+    - on standalone MongoDB, a durable dispatch intent on the shipment (owner, fence, lease), completed or undone
+      by recovery.
+  - Responses while another dispatch of the same shipment is running:
+    - `409 dispatch_in_progress`;
+    - `409 reservation_changed` when a reservation changed while being claimed (nothing moved);
+    - `409 stock_discrepancy` when a batch no longer holds the stock (any moved line is reversed with a
+      `dispatch_reversal` movement);
+    - `503 dispatch_pending` when the dispatch was interrupted and recovery will finish it.
+  - `PATCH /api/admin/shipments/{id}` and other status changes get `409 dispatch_in_progress` while an intent
+    exists.
+- **Every shipment status change** is now stored together with its audit event (`shipment.<status>`). The order's
+  own change (`order.shipped`, `order.delivered`, back to `order.approved` on cancellation) and the buyer's notice
+  are durable follow-ups.
+- **Shipment creation** (`POST /api/admin/orders/{id}/shipments`).
+  - Stored as the audited `order.in_fulfilment` change plus a follow-up that inserts the shipment with a fixed id
+    and audits `shipment.created`.
+  - `409 shipment_exists` when the order already has an open shipment; a unique index enforces this.
+  - `503 shipment_pending` if the shipment is still being created (do not retry with a new request; it appears
+    shortly).
+  - Cancelling a shipment frees the order for a new one.
+- **Shelf-life rules** (compliance):
+  - `GET /api/admin/compliance/shelf-life-rules` (`compliance:view`, filters `market`, `status`) lists the rules,
+    `market_rule_in_place` per market, and the product and category choices;
+  - `POST /api/admin/compliance/shelf-life-rules` (`compliance:manage`) proposes a rule; its body is `market`,
+    `scope` (`market` | `category` | `product`), `product_id` or `therapeutic_category`, `min_remaining_days`
+    (0-3650), `basis` (10-2000 characters) and `effective_from`;
+  - `POST .../{id}/decision` (`compliance:manage`) takes `version`, `decision` (`approve` | `reject`) and `note`.
+    The proposer gets `403 four_eyes`, audited as `shelf_life.decision_refused`;
+  - `POST .../{id}/retire` (`compliance:manage`) takes `version` and `reason`.
+  - Audit: `shelf_life.proposed`, `shelf_life.approved`, `shelf_life.rejected`, `shelf_life.retired`.
+  - The allocation plan (`GET /api/admin/orders/{id}/allocation-plan`) now returns `shelf_life` per line
+    (`configured`, `min_remaining_days`, `rule`). Manual allocation of a batch below the approved minimum gets
+    `409 shelf_life`.
+- **Duplicate bank transfers** (`POST /api/admin/payments/{id}/verify`).
+  - A bank reference that already verified another payment is refused with `409 duplicate_bank_transfer`, whatever
+    its spacing, case or separators (`FT 24-001/A` = `ft24001a`). The attempt is audited as
+    `payment.verify_refused` with `reason: duplicate_bank_reference`. A unique index makes racing verifications end
+    with one.
+  - There is no override.
+  - `GET /api/admin/payments/{id}` returns `duplicate_warnings` for a pending payment: other pending or verified
+    payments quoting the same transaction reference. This is a warning only.
+
+## Refunds, cancellation and audit atomicity (P6)
+
+**Refunds of verified payments** (`payments:refund`: finance admin and super admin). A refund is money paid back
+against one verified payment. The payment is never changed or deleted: it keeps its amount, verification and history,
+and two counters track refunds (`refund_committed`: requested, approved or paid; `refunded`: paid out). Verified totals
+(dispatch readiness, the order's payment summary, the overpayment check) are net of refunds paid out.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| POST | `/api/admin/payments/{id}/refunds` | `{amount, reason}` (amount a decimal string; reason ≥ 10 chars) | `201 {refund}`. `409 not_refundable` unless the payment is verified (a pending payment is voided instead); `409 refund_exceeds_eligible` above what the payment still holds (audited `payment.refund_refused`), also when two requests race. |
+| POST | `/api/admin/refunds/{id}/decision` | `{decision: approve\|reject, note}` | Never by the requester: `403 four_eyes` (audited `refund.decision_refused`). Rejecting releases the amount. |
+| POST | `/api/admin/refunds/{id}/cancel` | `{reason}` | Only while requested. Releases the amount. |
+| POST | `/api/admin/refunds/{id}/paid` | `{bank_reference, paid_on, note?}` | Only once approved; never by the requester. The buyer is told (durable notice and email). |
+| GET | `/api/admin/refunds?status=&order_id=` | | `payments:view`. |
+| GET | `/api/admin/refunds/{id}` | | |
+
+`GET /api/admin/payments/{id}` adds `refunds[]`, `refund_eligible`, `refunded`, `can_refund`, and each history entry's
+`refund_status` (a refund step recorded on the payment).
+
+**Cancelling an order** (`POST /api/admin/orders/{id}/cancel`, `{reason}`) is now an audited change (`order.cancelled`,
+stored with its event; the stock release and the buyer notice are durable follow-ups). It is refused with
+`409 payments_pending` (audited `order.cancel_refused`) while a payment awaits verification: verify, reject or void it
+first. Verified payments are not touched; the answer carries `refund_due` and finance is notified to refund through the
+workflow above. **Verifying a payment of a cancelled or rejected order** is refused: `409 order_closed`, audited
+`payment.verify_refused` (reason `order_closed`).
+
+**Audit atomicity (L4) now also covers** quotation approval (with its `quotation.sent` event), buyer acceptance and
+rejection, order creation and cancellation, refund steps, buyer verification decisions, eligibility decisions, document
+verification and rejection, and stock adjustments (besides payments, order approvals, quotation withdrawal and shipments).
+Each is stored together with its audit event; if the event cannot be written the change is not made (`503
+audit_unavailable`) or, if it can no longer be undone, it is kept for recovery (`503 audit_pending`). Their emails and
+in-app notices are durable follow-ups that run only after both are stored (at-least-once with per-recipient
+deduplication; never claimed as exactly-once). Remaining direct emails: sign-up verification and password reset (sent
+in the request by design), RFQ receipt and RFQ decisions, and quotation chat messages (informational).
+
+**Refused privileged actions** (`403 forbidden` on POST, PUT, PATCH or DELETE) are audited as `access.denied` (outcome
+`denied`, with the path and the missing permissions). After 30 refusals in 10 minutes the same account receives `429
+rate_limited` (bounding the audit volume one account can cause). Refused reads are not recorded.
+
 ## Rate limits
 
 Sign-in (per IP and per email), registration, email resend, password reset and token use have

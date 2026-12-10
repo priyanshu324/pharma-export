@@ -39,9 +39,10 @@ import logging
 import re
 from typing import Any
 
+from bson import Decimal128
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from . import audit, followups
 from .errors import ApiError
@@ -50,10 +51,22 @@ log = logging.getLogger("app.audited")
 
 # The actions each collection may carry in a marker. Recovery refuses anything else.
 COVERED: dict[str, re.Pattern[str]] = {
-    "payments": re.compile(r"^payment\.(voided|verified|rejected)$"),
-    "quotations": re.compile(r"^quotation\.withdrawn$"),
-    "orders": re.compile(r"^order\.([a-z]+_approved|inventory_confirmed|rejected)$"),
+    "payments": re.compile(r"^payment\.(voided|verified|rejected|refund_requested|refund_approved|refund_rejected|refund_cancelled|refund_paid)$"),
+    "quotations": re.compile(r"^quotation\.(withdrawn|approved|accepted|rejected)$"),
+    "orders": re.compile(r"^order\.(created|[a-z]+_approved|inventory_confirmed|rejected|in_fulfilment|cancelled)$"),
+    # P6
+    "organizations": re.compile(r"^buyer\.(approved|rejected|info_requested|suspended|reinstated)$"),
+    "product_eligibility": re.compile(r"^eligibility\.(approved|restricted|rejected|information_required|under_review)$"),
+    "controlled_documents": re.compile(r"^document\.(verified|rejected)$"),
+    "shipments": re.compile(r"^shipment\.(preparing|ready_for_dispatch|dispatched|in_transit|delayed|delivered|cancelled)$"),
 }
+COVERED["shelf_life_rules"] = re.compile(r"^shelf_life\.(approved|rejected|retired)$")
+# Where each collection keeps its status history (the change's own entry is looked up there by recovery).
+HISTORY_FIELD = {"shipments": "events", "organizations": "verification.history"}
+# Where a record keeps its status when not in `status`.
+STATUS_FIELD = {"organizations": "verification.status"}
+# Records without a status history: recovery checks that this field still carries the change's timestamp instead.
+STAMP_FIELD = {"product_eligibility": "decided_at", "controlled_documents": "verification.at"}
 NO_MARKER = {"pending_audit": {"$exists": False}}
 _MISSING = object()
 
@@ -153,6 +166,8 @@ async def _apply_in_transaction(db: AsyncDatabase, collection: str, query: dict[
     except ApiError:
         log.critical("audited change aborted in transaction action=%s target=%s", event["action"], event["target"]["id"])
         raise
+    except DuplicateKeyError:  # the change itself broke a unique rule (nothing was stored); the caller decides what it means
+        raise
     except PyMongoError:
         log.critical("audited change aborted: audit write failed in transaction action=%s target=%s",
                      event["action"], event["target"]["id"], exc_info=True)
@@ -164,7 +179,7 @@ async def _apply_with_marker(db: AsyncDatabase, collection: str, query: dict[str
     now = update["$set"]["updated_at"]
     version_inc = update.get("$inc", {}).get("version", 0)
     marker: dict[str, Any] = {
-        "id": event["_id"], "action": event["action"], "at": now, "status": update["$set"].get("status"),
+        "id": event["_id"], "action": event["action"], "at": now, "status": update["$set"].get(STATUS_FIELD.get(collection, "status")),
         "version": (query["version"] + version_inc) if "version" in query else None, "event": event,
     }
     if tasks:
@@ -217,7 +232,11 @@ async def _rollback(db: AsyncDatabase, collection: str, before: dict[str, Any], 
     if restore:
         undo["$set"] = restore
     if update.get("$inc"):
-        undo["$inc"] = {k: -v for k, v in update["$inc"].items()}
+        # A counter this change created (absent before) is removed again, so the record is exactly as it was.
+        incs = {k: v for k, v in update["$inc"].items() if _get(before, k) is not _MISSING}
+        unset.update({k: "" for k in update["$inc"] if k not in incs})
+        if incs:
+            undo["$inc"] = {k: Decimal128(-v.to_decimal()) if isinstance(v, Decimal128) else -v for k, v in incs.items()}
     if update.get("$push"):
         undo["$pop"] = {k: 1 for k in update["$push"]}  # the entry this change appended is the last one
     try:
@@ -295,9 +314,68 @@ def _marker_problem(collection: str, doc: dict[str, Any]) -> str | None:
     if m.get("version") is not None and (not isinstance(doc.get("version"), int) or doc["version"] < m["version"]):
         return "the record's version is older than the version the change produced"
     at = m.get("at")
-    if not any(h.get("status") == m.get("status") and h.get("at") == at for h in doc.get("history") or []):
+    if collection in STAMP_FIELD:
+        if _get(doc, STAMP_FIELD[collection]) != at:
+            return "the record no longer carries this change's timestamp"
+        return None
+    history = _get(doc, HISTORY_FIELD.get(collection, "history"))
+    if not any(h.get("status") == m.get("status") and h.get("at") == at for h in (history if isinstance(history, list) else [])):
         return "the record's history has no entry for this change"
     return None
+
+
+async def create(db: AsyncDatabase, collection: str, document: dict[str, Any], *, event: dict[str, Any],
+                 follow_ups: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Insert a new record together with its audit event and follow-ups (P6: order creation).
+
+    The document needs a fixed `_id`, `status`, `updated_at`, `version` and a first history entry at `updated_at`. On a
+    replica set the insert, the audit event and the follow-ups are one transaction. On standalone MongoDB the document is
+    inserted carrying a `pending_audit` marker (one atomic write); then the event and follow-ups are stored and the marker
+    removed. If the audit insert fails, the just-created record is removed again (only while it is exactly as inserted,
+    nothing else has seen a successful answer) and the answer is 503: the creation did not happen."""
+    if not COVERED[collection].match(event["action"]) or (event.get("target") or {}).get("id") != document.get("_id"):
+        raise ValueError("a covered creation needs a covered action targeting the new record")
+    now = document["updated_at"]
+    tasks = followups.build(event, collection, now, follow_ups or [])
+    if await supports_transactions(db):
+        async def body(session: Any) -> None:
+            await db[collection].insert_one(document, session=session)
+            await _insert_audit(db, event, session)
+            await _store_followups(db, tasks, session)
+        try:
+            async with db.client.start_session() as session:
+                await session.with_transaction(body)
+        except (ApiError, DuplicateKeyError):
+            raise
+        except PyMongoError:
+            log.critical("audited creation aborted in transaction action=%s target=%s", event["action"], document["_id"], exc_info=True)
+            raise audit.AuditWriteError() from None
+        return document
+    marker: dict[str, Any] = {"id": event["_id"], "action": event["action"], "at": now, "status": document.get("status"),
+                              "version": document.get("version"), "event": event}
+    if tasks:
+        marker["follow_ups"] = tasks
+    await db[collection].insert_one({**document, "pending_audit": marker})
+    try:
+        await _insert_audit(db, event)
+    except audit.AuditWriteError:
+        try:
+            gone = await db[collection].delete_one({"_id": document["_id"], "pending_audit.id": marker["id"], "updated_at": now,
+                                                    "version": document.get("version")})
+        except PyMongoError:
+            gone = None
+        if gone is not None and gone.deleted_count == 1:
+            raise
+        await alert(db, collection, document["_id"], marker, "the new record could not be removed after the audit write failed")
+        raise AuditPendingError() from None
+    try:
+        await _store_followups(db, tasks)
+    except PyMongoError:
+        await alert(db, collection, document["_id"], marker,
+                    "the record and its audit record are stored, but its follow-ups are not yet (kept in the marker for recovery)")
+        return document
+    await _clear_marker(db, collection, document["_id"], marker["id"])
+    return document
 
 
 async def recover_one(db: AsyncDatabase, collection: str, doc: dict[str, Any]) -> str:
@@ -349,4 +427,16 @@ async def recover_all(db: AsyncDatabase, *, limit: int = 500) -> dict[str, int]:
     intents = await payment_locks.recover(db, limit=limit)
     counts["recovered"] += intents["recovered"]
     counts["failed"] += intents["failed"]
+    # Dispatches whose owner stopped with an expired intent (app/dispatch.py): completed, undone or reversed.
+    from . import dispatch
+
+    settled = await dispatch.recover_all(db, limit=limit)
+    # Stock adjustments whose writer stopped after the batch change (app/inventory.py, P6).
+    from . import inventory
+
+    adjusted = await inventory.recover_adjustments(db, limit=limit)
+    for k in counts:
+        counts[k] += adjusted[k]
+    counts["recovered"] += settled["completed"] + settled["undone"] + settled["reversed"] + settled["orphans"]
+    counts["failed"] += settled["failed"]
     return counts

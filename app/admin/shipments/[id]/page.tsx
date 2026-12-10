@@ -64,7 +64,7 @@ async function ShipmentView({ params }: { params: PageProps<"/admin/shipments/[i
             <Panel title="Update status" id="status">
               {s.missing_documents?.length ? <Notice tone="caution" className="mb-4">Before it can be ready for dispatch: add the {s.missing_documents.map((d) => rfqDocumentLabels[d]?.toLowerCase() ?? d).join(" and ")}.</Notice> : null}
               {pay && !pay.prepayment_met ? <Notice tone="caution" className="mb-4">Dispatch needs verified payments of {formatMoney(pay.prepayment_required, "USD")}; verified so far {formatMoney(pay.verified, "USD")}.</Notice> : null}
-              <ApiForm endpoint={`/api/admin/shipments/${s.id}/status`} submitLabel="Update status" success="Status updated."
+              <ApiForm endpoint={`/api/admin/shipments/${s.id}/status`} submitLabel="Update status" success="Status updated." idempotent
                 fields={[
                   { name: "status", label: "New status", type: "select", options: next.map((v) => ({ value: v, label: shipmentStatusLabels[v] })) },
                   { name: "location", label: "Location", optional: true },

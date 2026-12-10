@@ -219,6 +219,16 @@ class StaffRoleIn(Strict):
     reason: Annotated[str | None, AfterValidator(_blank_to_none)] = Field(default=None, max_length=500)
 
 
+class PrivilegedDecisionIn(Strict):
+    """P7: a second super administrator's decision on a super administrator invitation or elevation."""
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=5, max_length=500)
+
+
+class AccessReviewIn(Strict):
+    note: str = Field(min_length=10, max_length=2000)
+
+
 class StaffStatusIn(Strict):
     status: Literal["active", "disabled"]
     reason: Annotated[str | None, AfterValidator(_blank_to_none)] = Field(default=None, max_length=500)
@@ -511,6 +521,41 @@ class ReasonIn(Strict):
     reason: str = Field(min_length=10, max_length=1000)
 
 
+class RefundIn(DecimalString):
+    """P6: a refund requested against one verified payment."""
+    amount: str
+    reason: str = Field(min_length=10, max_length=1000)
+
+    @field_validator("amount")
+    @classmethod
+    def _amount(cls, value: str) -> str:
+        if _money(value) <= 0:
+            raise ValueError("Enter an amount greater than zero.")
+        return value
+
+    @property
+    def value(self) -> Decimal:
+        return _money(self.amount)
+
+
+class RefundDecisionIn(Strict):
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=5, max_length=1000)
+
+
+class RefundPaidIn(Strict):
+    bank_reference: str = Field(min_length=2, max_length=80, description="The bank reference of the outgoing transfer.")
+    paid_on: date
+    note: OptText = Field(default=None, max_length=1000)
+
+    @field_validator("paid_on")
+    @classmethod
+    def _date(cls, value: date) -> date:
+        if value > date.today():
+            raise ValueError("The payment date cannot be in the future.")
+        return value
+
+
 class PaymentIn(DecimalString):
     amount: str
     payment_date: date
@@ -575,6 +620,8 @@ class ShipmentStatusIn(Strict):
     location: OptText = Field(default=None, max_length=120)
     dispatch_date: date | None = None
     eta: date | None = None
+    # Dispatch only: an idempotency key; repeating the request with the same key returns the dispatched shipment.
+    client_token: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{16,64}$")
 
     @model_validator(mode="after")
     def _check(self) -> "ShipmentStatusIn":

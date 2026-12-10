@@ -236,7 +236,7 @@ CATALOGUE_TERM_KINDS = ("dosage_form", "therapeutic_category")
 MANUFACTURER_VERIFICATION = ("unverified", "pending", "verified", "suspended")
 MANUFACTURER_DOCUMENT_TYPES = ("manufacturing_licence", "gmp_certificate", "product_permission", "export_licence", "other")
 LOCATION_TYPES = ("ambient", "cool", "cold_chain", "quarantine", "dispatch")
-MOVEMENT_TYPES = ("receipt", "transfer", "adjustment", "reservation", "reservation_release", "dispatch")
+MOVEMENT_TYPES = ("receipt", "transfer", "adjustment", "reservation", "reservation_release", "dispatch", "dispatch_reversal")
 ADJUSTMENT_REASONS = ("count_correction", "damaged", "expired_write_off", "quality_rejection", "sample", "other")
 # Allocation never takes stock from quarantine or dispatch-staging locations.
 ALLOCATABLE_LOCATION_TYPES = ("ambient", "cool", "cold_chain")

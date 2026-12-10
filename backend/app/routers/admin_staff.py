@@ -23,14 +23,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
 
 from .. import accounts, audit, mfa, ratelimit, sessions
 from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_permission
 from ..domain import DEPARTMENTS, TokenPurpose
 from ..errors import ApiError
-from ..models import InvitationRevokeIn, NoteIn, StaffCreateIn, StaffRoleIn, StaffStatusIn, StaffUpdateIn
+from ..models import AccessReviewIn, InvitationRevokeIn, NoteIn, PrivilegedDecisionIn, StaffCreateIn, StaffRoleIn, StaffStatusIn, StaffUpdateIn
+from ..rfqs import notify_staff
 from ..security.capabilities import ACTIONS, MODULE_LABELS, capabilities
 from ..security.passwords import hash_password
 from ..security.rbac import STAFF_ROLES, Permission, Role, resolve_all_role_permissions, resolve_permissions
@@ -152,15 +155,25 @@ async def _apply(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str
     return await db.users.find_one({"_id": user["_id"]})
 
 
-async def _change_role(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], role: str, reason: str | None) -> dict[str, Any]:
+class ElevationRequested(Exception):  # noqa: N818  (control flow: the route answers 202 with the request)
+    def __init__(self, req: dict[str, Any]) -> None:
+        self.req = req
+
+
+async def _change_role(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], role: str, reason: str | None, *,
+                       approved_by: dict[str, Any] | None = None, privileged_request: Any = None) -> dict[str, Any]:
     if role == user["role"]:
         raise ApiError(422, "validation_error", "The staff member already has this role.", fields={"role": "Choose a different role."})
     await _guard_privileged_change(db, request, auth, user, "staff.role_changed", new_role=role)
+    if role == Role.SUPER_ADMIN and not approved_by:
+        # P7: elevation to super administrator needs a second super administrator's approval.
+        raise ElevationRequested(await _request_privileged(db, request, auth, "elevate", reason=reason, target=user))
     before_perms = await resolve_permissions(db, user["role"])
     after_perms = await resolve_permissions(db, role)
     return await _apply(db, request, auth, user, {"role": role}, "staff.role_changed",
                         before={"role": user["role"], "permissions": _permissions(before_perms)},
-                        after={"role": role, "permissions": _permissions(after_perms)}, reason=reason, revoke_sessions=True)
+                        after={"role": role, "permissions": _permissions(after_perms)}, reason=reason, revoke_sessions=True,
+                        **({"approved_by": str(approved_by["_id"]), "privileged_request": str(privileged_request)} if approved_by else {}))
 
 
 async def _change_status(db: AsyncDatabase, request: Request, auth: Auth, user: dict[str, Any], status: str, reason: str | None) -> dict[str, Any]:
@@ -227,6 +240,210 @@ async def roles(db: DbDep, auth: ManageStaff) -> dict:
             "departments": list(DEPARTMENTS)}
 
 
+# ---------------------------------------------------------------- P7: dual approval of super administrator accounts
+
+PRIVILEGED_DAYS = 7
+
+
+async def _super_admins(db: AsyncDatabase) -> list[ObjectId]:
+    return [u["_id"] async for u in db.users.find({"role": Role.SUPER_ADMIN.value, "status": "active"}, {"_id": 1})]
+
+
+async def _request_privileged(db: AsyncDatabase, request: Request, auth: Auth, kind: str, *, reason: str | None,
+                              invite: dict[str, Any] | None = None, target: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Open a request for a second super administrator to approve (never the requester). One open request per account."""
+    now = datetime.now(UTC)
+    key = f"invite:{invite['email']}" if invite else f"elevate:{target['_id']}"
+    doc = {"kind": kind, "key": key, "invite": invite, "target_user_id": target["_id"] if target else None, "role": Role.SUPER_ADMIN.value,
+           "reason": reason, "status": "pending", "requested_by": auth.user["_id"], "requested_at": now,
+           "expires_at": now + timedelta(days=PRIVILEGED_DAYS), "decided_by": None, "decided_at": None, "decision_note": None,
+           "history": [{"status": "pending", "actor_id": auth.user["_id"], "at": now, "note": reason}], "created_at": now, "updated_at": now}
+    try:
+        doc["_id"] = (await db.privileged_requests.insert_one(doc)).inserted_id
+    except DuplicateKeyError:
+        raise ApiError(409, "request_pending", "A request for this account is already waiting for approval.") from None
+    label = invite["email"] if invite else target["email"]
+    await audit.record(db, "staff.privileged_requested", request=request, actor=auth.user, target_type="user",
+                       target_id=target["_id"] if target else None, kind=kind, account=label, privileged_request=str(doc["_id"]), reason=reason)
+    verb = f"invite {label} as" if invite else f"make {label}"
+    await notify_staff(db, await _super_admins(db), exclude=auth.user["_id"], kind="staff.privileged_requested", level="action",
+                       title="Super administrator approval needed",
+                       body=f"{auth.user['full_name']} asks to {verb} a super administrator. A second super administrator has to approve it.",
+                       link="/admin/staff/privileged")
+    return doc
+
+
+async def _privileged_view(db: AsyncDatabase, r: dict[str, Any]) -> dict[str, Any]:
+    target = await db.users.find_one({"_id": r["target_user_id"]}, {"email": 1, "full_name": 1, "role": 1}) if r.get("target_user_id") else None
+    names = await _names(db, {r["requested_by"], r.get("decided_by")})
+    expired = r["status"] == "pending" and r["expires_at"].replace(tzinfo=UTC) < datetime.now(UTC)
+    return {"id": str(r["_id"]), "kind": r["kind"], "status": "expired" if expired else r["status"], "role": r["role"],
+            "account": (r.get("invite") or {}).get("email") or (target or {}).get("email"),
+            "full_name": (r.get("invite") or {}).get("full_name") or (target or {}).get("full_name"),
+            "current_role": (target or {}).get("role"), "target_user_id": str(r["target_user_id"]) if r.get("target_user_id") else None,
+            "reason": r.get("reason"), "requested_by": names.get(r["requested_by"]), "requested_by_id": str(r["requested_by"]),
+            "requested_at": accounts.iso(r["requested_at"]), "expires_at": accounts.iso(r["expires_at"]),
+            "decided_by": names.get(r.get("decided_by")), "decided_at": accounts.iso(r.get("decided_at")), "decision_note": r.get("decision_note")}
+
+
+@router.get("/privileged-requests")
+async def list_privileged(db: DbDep, auth: ManageStaff,
+                          status: Annotated[str | None, Query(pattern="^(pending|approved|rejected|cancelled|failed)$")] = None) -> dict:
+    query = {"status": status} if status else {}
+    rows = [r async for r in db.privileged_requests.find(query).sort("created_at", -1).limit(200)]
+    return {"items": [await _privileged_view(db, r) for r in rows], "can_decide": auth.user["role"] == Role.SUPER_ADMIN.value,
+            "me": str(auth.user["_id"])}
+
+
+async def _approve_elevation(db: AsyncDatabase, request: Request, approver: Auth, target: dict[str, Any], r: dict[str, Any]) -> dict[str, Any]:
+    """Apply an approved elevation, checked again now (the approver may not elevate themselves)."""
+    if target["_id"] == approver.user["_id"]:
+        await _deny(db, request, approver, target, "staff.role_changed", 409, "self_change", "You cannot approve your own elevation.")
+    if target["role"] == Role.SUPER_ADMIN.value:
+        raise ApiError(409, "invalid_transition", "This account is already a super administrator.")
+    return await _change_role(db, request, approver, target, Role.SUPER_ADMIN.value, r.get("reason"), approved_by=approver.user,
+                              privileged_request=r["_id"])
+
+
+@router.post("/privileged-requests/{request_id}/decision")
+async def decide_privileged(request_id: str, body: PrivilegedDecisionIn, request: Request, db: DbDep, settings: SettingsDep,
+                            auth: ManageStaff) -> dict:
+    r = await db.privileged_requests.find_one({"_id": accounts.parse_id(request_id)})
+    if r is None:
+        raise ApiError(404, "not_found", "Request not found.")
+    if auth.user["role"] != Role.SUPER_ADMIN.value:
+        await _deny(db, request, auth, None, "staff.privileged_decision", 403, "forbidden", "Only a super administrator can decide this request.")
+    if r["requested_by"] == auth.user["_id"]:
+        await _deny(db, request, auth, None, "staff.privileged_decision", 403, "four_eyes",
+                    "You made this request, so another super administrator has to decide it.")
+    now = datetime.now(UTC)
+    if r["status"] != "pending":
+        raise ApiError(409, "invalid_transition", "This request has already been decided.")
+    if r["expires_at"].replace(tzinfo=UTC) < now:
+        await db.privileged_requests.update_one({"_id": r["_id"], "status": "pending"}, {"$set": {"status": "cancelled", "updated_at": now},
+                                                "$push": {"history": {"status": "cancelled", "actor_id": None, "at": now, "note": "Expired."}}})
+        raise ApiError(409, "request_expired", "This request has expired. Ask for it again.")
+    to = "approved" if body.decision == "approve" else "rejected"
+    claimed = await db.privileged_requests.find_one_and_update(
+        {"_id": r["_id"], "status": "pending", "requested_by": {"$ne": auth.user["_id"]}},
+        {"$set": {"status": to, "decided_by": auth.user["_id"], "decided_at": now, "decision_note": body.note, "updated_at": now},
+         "$push": {"history": {"status": to, "actor_id": auth.user["_id"], "at": now, "note": body.note}}})
+    if claimed is None:
+        raise ApiError(409, "invalid_transition", "This request has already been decided.")
+    result: dict[str, Any] = {}
+    if to == "approved":
+        try:
+            requester = await db.users.find_one({"_id": r["requested_by"]})
+            if requester is None or requester["status"] != "active":
+                raise ApiError(409, "requester_inactive", "The person who asked for this is no longer active. Reject the request.")
+            meta = {"approved_by": str(auth.user["_id"]), "privileged_request": str(r["_id"])}
+            if r["kind"] == "invite":
+                if await db.users.find_one({"email": r["invite"]["email"]}, {"_id": 1}):
+                    raise ApiError(409, "email_taken", "An account with this email address already exists.")
+                user = await _create_invited(db, request, settings, requester, {**r["invite"], "role": Role.SUPER_ADMIN.value},
+                                             await resolve_permissions(db, Role.SUPER_ADMIN.value), **meta)
+            else:
+                user = await _approve_elevation(db, request, auth, await _staff_or_404(db, str(r["target_user_id"])), r)
+            result["user"] = staff_view(user)
+        except Exception as exc:
+            failed_at = datetime.now(UTC)
+            await db.privileged_requests.update_one({"_id": r["_id"], "status": "approved"},
+                                                    {"$set": {"status": "failed", "updated_at": failed_at},
+                                                     "$push": {"history": {"status": "failed", "actor_id": auth.user["_id"], "at": failed_at,
+                                                                           "note": getattr(exc, "message", None) or "The change could not be made."}}})
+            raise
+    target_id = r.get("target_user_id") or (ObjectId(result["user"]["id"]) if result.get("user") else None)
+    await audit.record(db, f"staff.privileged_{to}", request=request, actor=auth.user, target_type="user", target_id=target_id,
+                       kind=r["kind"], privileged_request=str(r["_id"]), requested_by=str(r["requested_by"]), reason=body.note)
+    view = await _privileged_view(db, await db.privileged_requests.find_one({"_id": r["_id"]}))
+    await notify_staff(db, [r["requested_by"], *await _super_admins(db)], exclude=auth.user["_id"], kind=f"staff.privileged_{to}", level="info",
+                       title=f"Super administrator request {to}", body=f"{auth.user['full_name']} {to} the request for {view['account']}.",
+                       link="/admin/staff/privileged")
+    return {"request": view, **result}
+
+
+@router.post("/privileged-requests/{request_id}/cancel")
+async def cancel_privileged(request_id: str, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    now = datetime.now(UTC)
+    r = await db.privileged_requests.find_one_and_update(
+        {"_id": accounts.parse_id(request_id), "status": "pending", "requested_by": auth.user["_id"]},
+        {"$set": {"status": "cancelled", "updated_at": now},
+         "$push": {"history": {"status": "cancelled", "actor_id": auth.user["_id"], "at": now, "note": None}}})
+    if r is None:
+        raise ApiError(409, "invalid_transition", "Only your own pending request can be cancelled.")
+    await audit.record(db, "staff.privileged_cancelled", request=request, actor=auth.user, target_type="user", target_id=r.get("target_user_id"),
+                       privileged_request=str(r["_id"]))
+    return {"request": await _privileged_view(db, await db.privileged_requests.find_one({"_id": r["_id"]}))}
+
+
+# ---------------------------------------------------------------- P7: access review
+
+STALE_LOGIN_DAYS = 90
+
+
+async def _review_rows(db: AsyncDatabase) -> list[dict[str, Any]]:
+    now = datetime.now(UTC)
+    rows = []
+    async for u in db.users.find({"role": {"$in": [r.value for r in STAFF_ROLES]}}).sort([("role", 1), ("full_name", 1)]):
+        last = u.get("last_login_at")
+        flags = []
+        if u["status"] == "active" and not mfa.enabled(u):
+            flags.append("Two-step sign-in not set up")
+        if u["status"] == "active" and (last is None or (now - last.replace(tzinfo=UTC)).days >= STALE_LOGIN_DAYS):
+            flags.append(f"No sign-in for {STALE_LOGIN_DAYS} days or more")
+        if invitation_status(u) == "expired":
+            flags.append("Invitation expired")
+        rows.append({"id": str(u["_id"]), "full_name": u["full_name"], "email": u["email"], "role": u["role"], "status": u["status"],
+                     "department": u.get("department"), "mfa_enabled": mfa.enabled(u), "last_login_at": accounts.iso(last),
+                     "privileged": u["role"] == Role.SUPER_ADMIN.value, "permissions": len(await resolve_permissions(db, u["role"])),
+                     "created_at": accounts.iso(u.get("created_at")), "flags": flags})
+    return rows
+
+
+def _csv_cell(v: Any) -> Any:
+    # Spreadsheet formula injection: text cells never start with = + - @.
+    return ("'" + v) if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+
+
+@router.get("/access-review")
+async def access_review(db: DbDep, auth: ManageStaff, format: Annotated[str | None, Query(pattern="^csv$")] = None) -> Any:
+    rows = await _review_rows(db)
+    if format == "csv":
+        import csv
+        import io
+
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["Name", "Email", "Role", "Status", "Department", "Two-step sign-in", "Last sign-in", "Permissions", "Flags"])
+        for x in rows:
+            w.writerow([_csv_cell(v) for v in (x["full_name"], x["email"], x["role"], x["status"], x["department"] or "",
+                                                "yes" if x["mfa_enabled"] else "no", x["last_login_at"] or "never", x["permissions"],
+                                                "; ".join(x["flags"]))])
+        return Response(out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="staff-access-review-{datetime.now(UTC).date()}.csv"'})
+    last = await db.access_reviews.find_one({}, sort=[("created_at", -1)])
+    names = await _names(db, {last["reviewed_by"]}) if last else {}
+    return {"items": rows, "summary": {"staff": len(rows), "super_admins": sum(1 for x in rows if x["privileged"] and x["status"] == "active"),
+                                       "flagged": sum(1 for x in rows if x["flags"])},
+            "last_review": {"at": accounts.iso(last["created_at"]), "by": names.get(last["reviewed_by"]), "note": last["note"],
+                            "flagged": last["flagged"]} if last else None,
+            "review_days": STALE_LOGIN_DAYS}
+
+
+@router.post("/access-review", status_code=201)
+async def record_access_review(body: AccessReviewIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
+    """Record that the staff access list was reviewed (who, when, what was flagged). Changes themselves are made one by
+    one with the usual role and status actions."""
+    rows = await _review_rows(db)
+    now = datetime.now(UTC)
+    doc = {"reviewed_by": auth.user["_id"], "note": body.note, "staff": len(rows), "flagged": sum(1 for x in rows if x["flags"]),
+           "snapshot": [{"id": x["id"], "role": x["role"], "status": x["status"], "flags": x["flags"]} for x in rows], "created_at": now}
+    doc["_id"] = (await db.access_reviews.insert_one(doc)).inserted_id
+    await audit.record(db, "staff.access_reviewed", request=request, actor=auth.user, target_type=None, target_id=None,
+                       staff=doc["staff"], flagged=doc["flagged"], review=str(doc["_id"]), note=body.note)
+    return {"review": {"id": str(doc["_id"]), "at": accounts.iso(now), "staff": doc["staff"], "flagged": doc["flagged"]}}
+
+
 @router.get("/{user_id}")
 async def get_staff(user_id: str, db: DbDep, auth: ManageStaff) -> dict:
     user = await _staff_or_404(db, user_id)
@@ -251,23 +468,35 @@ async def invite_staff(body: StaffCreateIn, request: Request, db: DbDep, setting
     role_perms = await resolve_permissions(db, body.role)
     if not role_perms <= auth.permissions:
         await _deny(db, request, auth, None, "staff.invited", 403, "escalation", "You cannot grant permissions you do not have.")
+    if body.role == Role.SUPER_ADMIN:
+        # P7: a new super administrator needs a second super administrator's approval before the account exists.
+        req = await _request_privileged(db, request, auth, "invite", reason=None,
+                                        invite={"email": body.email, "full_name": body.full_name, "phone": body.phone,
+                                                "department": body.department})
+        return JSONResponse(status_code=202, content={"approval_required": True, "request": await _privileged_view(db, req)})
+    user = await _create_invited(db, request, settings, auth.user, body.model_dump(), role_perms)
+    return {"user": staff_view(user, {auth.user["_id"]: auth.user["full_name"]})}
+
+
+async def _create_invited(db: AsyncDatabase, request: Request, settings, inviter: dict[str, Any], body: dict[str, Any],
+                          role_perms: frozenset[Permission], **meta: Any) -> dict[str, Any]:
     now = datetime.now(UTC)
     user = {
-        "email": body.email,
+        "email": body["email"],
         # Unusable random password, never shown or sent: the invitee chooses their own when accepting.
         "password_hash": hash_password(secrets.token_urlsafe(32)),
-        "full_name": body.full_name,
-        "phone": body.phone,
-        "department": body.department,
-        "role": body.role,
+        "full_name": body["full_name"],
+        "phone": body.get("phone"),
+        "department": body.get("department"),
+        "role": body["role"],
         "status": "invited",
         "email_verified": False,
         "email_verified_at": None,
         "organization_id": None,
         "last_login_at": None,
         "password_changed_at": None,
-        "created_by": auth.user["_id"],
-        "invitation": {"status": "pending", "invited_by": auth.user["_id"], "invited_at": now,
+        "created_by": inviter["_id"],
+        "invitation": {"status": "pending", "invited_by": inviter["_id"], "invited_at": now,
                        "expires_at": now + timedelta(hours=settings.staff_invite_hours), "sent_count": 1, "last_sent_at": now,
                        "accepted_at": None, "revoked_at": None, "revoked_by": None},
         "created_at": now,
@@ -275,13 +504,13 @@ async def invite_staff(body: StaffCreateIn, request: Request, db: DbDep, setting
     }
     user["_id"] = (await db.users.insert_one(user)).inserted_id
     try:
-        await audit.record(db, "staff.invited", request=request, actor=auth.user, target_type="user", target_id=user["_id"],
-                           after={"role": body.role, "department": body.department, "permissions": _permissions(role_perms)})
+        await audit.record(db, "staff.invited", request=request, actor=inviter, target_type="user", target_id=user["_id"],
+                           after={"role": body["role"], "department": body.get("department"), "permissions": _permissions(role_perms)}, **meta)
     except audit.AuditWriteError:
         await db.users.delete_one({"_id": user["_id"], "status": "invited"})
         raise
     await accounts.send_staff_invitation(db, settings, user)
-    return {"user": staff_view(user, {auth.user["_id"]: auth.user["full_name"]})}
+    return user
 
 
 @router.post("/{user_id}/invitation/resend")
@@ -331,7 +560,11 @@ async def update_staff(user_id: str, body: StaffUpdateIn, request: Request, db: 
         user = await _apply(db, request, auth, user, changes, "staff.updated",
                             before={k: user.get(k) for k in changes}, after=changes)
     if body.role is not None and body.role != user["role"]:
-        user = await _change_role(db, request, auth, user, body.role, None)
+        try:
+            user = await _change_role(db, request, auth, user, body.role, None)
+        except ElevationRequested as pending:
+            return JSONResponse(status_code=202, content={"approval_required": True, "request": await _privileged_view(db, pending.req),
+                                                          "user": staff_view(user)})
     if body.status is not None and body.status != user["status"]:
         user = await _change_status(db, request, auth, user, body.status, None)
     return {"user": staff_view(user)}
@@ -339,7 +572,12 @@ async def update_staff(user_id: str, body: StaffUpdateIn, request: Request, db: 
 
 @router.post("/{user_id}/role")
 async def change_role(user_id: str, body: StaffRoleIn, request: Request, db: DbDep, auth: ManageStaff) -> dict:
-    user = await _change_role(db, request, auth, await _staff_or_404(db, user_id), body.role, body.reason)
+    target = await _staff_or_404(db, user_id)
+    try:
+        user = await _change_role(db, request, auth, target, body.role, body.reason)
+    except ElevationRequested as pending:
+        return JSONResponse(status_code=202, content={"approval_required": True, "request": await _privileged_view(db, pending.req),
+                                                      "user": staff_view(target)})
     return {"user": staff_view(user)}
 
 

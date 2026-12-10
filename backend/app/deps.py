@@ -76,12 +76,33 @@ CurrentAuth = Annotated[Auth, Depends(require_auth)]
 MFA_SETUP_MESSAGE = "Set up two-step sign-in under My account before using the back office."
 
 
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# P6: refused attempts to change something are audited (`access.denied`); a user who keeps trying is slowed down, which
+# also bounds how many denial events one account can write.
+DENIAL_LIMIT, DENIAL_WINDOW = 30, 600
+
+
+async def refuse(request: Request, auth: Auth, missing: list[str]) -> None:
+    """Record a refused state-changing request, then answer 403 (or 429 after too many refusals)."""
+    if request.method not in SAFE_METHODS:
+        from . import audit
+
+        db = request.app.state.db
+        await ratelimit.enforce(db, "denied-action", str(auth.user["_id"]), limit=DENIAL_LIMIT, window_seconds=DENIAL_WINDOW)
+        try:
+            await audit.record(db, "access.denied", request=request, actor=auth.user, target_type="endpoint", target_id=None, outcome="denied",
+                               method=request.method, path=request.url.path, missing_permissions=sorted(missing), role=auth.user.get("role"))
+        except Exception:  # noqa: BLE001  the refusal stands whether or not it could be recorded
+            pass
+    raise ApiError(403, "forbidden", "You do not have permission to do this.")
+
+
 def require_permission(*required: Permission):
-    async def dependency(auth: CurrentAuth) -> Auth:
+    async def dependency(request: Request, auth: CurrentAuth) -> Auth:
         if auth.mfa_setup_required:
             raise ApiError(403, "mfa_setup_required", MFA_SETUP_MESSAGE)
         if not set(required) <= auth.permissions:
-            raise ApiError(403, "forbidden", "You do not have permission to do this.")
+            await refuse(request, auth, [p.value for p in set(required) - auth.permissions])
         return auth
 
     return dependency
@@ -90,11 +111,11 @@ def require_permission(*required: Permission):
 def require_any_permission(*options: Permission):
     """At least one of the permissions (for read-only views shared by several roles)."""
 
-    async def dependency(auth: CurrentAuth) -> Auth:
+    async def dependency(request: Request, auth: CurrentAuth) -> Auth:
         if auth.mfa_setup_required:
             raise ApiError(403, "mfa_setup_required", MFA_SETUP_MESSAGE)
         if not set(options) & auth.permissions:
-            raise ApiError(403, "forbidden", "You do not have permission to do this.")
+            await refuse(request, auth, [p.value for p in options])
         return auth
 
     return dependency

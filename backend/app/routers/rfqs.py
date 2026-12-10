@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from pymongo import ReturnDocument
 
-from .. import accounts, audit, documents, notifications, ratelimit
+from .. import accounts, audit, documents, followups, notifications, ratelimit
 from ..catalogue import PRODUCT_FIELDS, viewer_for
 from ..config import Settings
 from ..db import RFQ_DOCUMENT_BUCKET
@@ -373,36 +373,39 @@ async def _open_for_response(db, auth: Auth, quotation_id: str, revision: int | 
     return q
 
 
-async def _after_response(db, settings: Settings, auth: Auth, q: dict[str, Any], *, decision: str, note: str | None) -> None:
-    await close_rfq(db, q["rfq_id"], decision, auth.user["_id"])
+async def _response_followups(db, auth: Auth, q: dict[str, Any], *, decision: str, note: str | None) -> list[dict[str, Any]]:
+    """What follows the buyer's answer, stored with it (P6): the RFQ closes, the company and the responder are told, and
+    the staff who handled the quotation are asked to act."""
     title = f"Quotation {q['reference']} {decision}"
     org_body = (
         "Thank you. Our team will contact you to confirm the order and issue a proforma invoice."
         if decision == "accepted"
         else "Thank you for letting us know. You can submit a new request for quotation at any time."
     )
-    await notifications.notify_organization(db, q["organization_id"], kind=f"quotation.{decision}", level="info", title=title,
-                                            body=org_body, link=f"/portal/quotations/{q['_id']}")
-    await accounts.notify(db, settings, auth.user, title, org_body)
     staff_body = f"{q['buyer']['legal_name']} {decision} revision {q['published']['revision']}." + (f"\n\n{note}" if note else "")
-    await notify_staff(db, await team_for(db, q), kind=f"quotation.{decision}", level="action", title=title, body=staff_body,
-                       link=f"/admin/quotations/{q['_id']}")
+    return [followups.spec("rfq.close", rfq_id=q["rfq_id"], outcome=decision),
+            *followups.org_notice(q["organization_id"], kind=f"quotation.{decision}", level="info", title=title, body=org_body,
+                                  link=f"/portal/quotations/{q['_id']}", email=False),
+            *followups.user_email([auth.user["_id"]], subject=title, body=org_body),
+            *followups.staff_notice(await team_for(db, q), kind=f"quotation.{decision}", level="action", title=title, body=staff_body,
+                                    link=f"/admin/quotations/{q['_id']}")]
 
 
 @router.post("/quotations/{quotation_id}/accept")
 async def accept_quotation(quotation_id: str, body: AcceptQuotationIn, request: Request, db: DbDep, settings: SettingsDep, auth: BuyerAuth) -> dict:
     q = await _open_for_response(db, auth, quotation_id, body.revision)
     now = datetime.now(UTC)
+    event = audit.build_event("quotation.accepted", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
+                              revision=body.revision, purchase_order_reference=body.purchase_order_reference)
     q = await transition(
         db, q, sources={QS(q["status"])}, target=QS.ACCEPTED, actor_id=auth.user["_id"], note=body.note,
         set_fields={"buyer_response": {"decision": "accepted", "note": body.note, "purchase_order_reference": body.purchase_order_reference,
                                        "by": auth.user["_id"], "at": now}},
         # Still valid at the moment of acceptance, and still the revision the buyer reviewed.
         extra_query={"valid_until": {"$gte": now}, "published.revision": body.revision},
+        event=event, follow_ups=await _response_followups(db, auth, q, decision="accepted", note=body.note),
     )
-    await audit.record(db, "quotation.accepted", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
-                       revision=body.revision, purchase_order_reference=body.purchase_order_reference)
-    await _after_response(db, settings, auth, q, decision="accepted", note=body.note)
+    await followups.run_due(db, settings, source_id=q["_id"])
     return {"quotation": buyer_view(q, await _rfq_ref(db, q), issuer=settings.brand_name, can_respond=True)}
 
 
@@ -410,15 +413,16 @@ async def accept_quotation(quotation_id: str, body: AcceptQuotationIn, request: 
 async def reject_quotation(quotation_id: str, body: RejectQuotationIn, request: Request, db: DbDep, settings: SettingsDep, auth: BuyerAuth) -> dict:
     q = await _open_for_response(db, auth, quotation_id, body.revision)
     now = datetime.now(UTC)
+    event = audit.build_event("quotation.rejected", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
+                              revision=body.revision)
     q = await transition(
         db, q, sources={QS(q["status"])}, target=QS.REJECTED, actor_id=auth.user["_id"], note=body.reason,
         set_fields={"buyer_response": {"decision": "rejected", "note": body.reason, "purchase_order_reference": None,
                                        "by": auth.user["_id"], "at": now}},
         extra_query={"published.revision": body.revision},
+        event=event, follow_ups=await _response_followups(db, auth, q, decision="rejected", note=body.reason),
     )
-    await audit.record(db, "quotation.rejected", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
-                       revision=body.revision)
-    await _after_response(db, settings, auth, q, decision="rejected", note=body.reason)
+    await followups.run_due(db, settings, source_id=q["_id"])
     return {"quotation": buyer_view(q, await _rfq_ref(db, q), issuer=settings.brand_name, can_respond=True)}
 
 

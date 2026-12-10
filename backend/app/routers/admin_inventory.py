@@ -372,9 +372,10 @@ async def transfer_stock(batch_id: str, body: TransferIn, request: Request, db: 
 @router.post("/batches/{batch_id}/adjust")
 async def adjust_stock(batch_id: str, body: AdjustIn, request: Request, db: DbDep, auth: Adjust) -> dict:
     oid = _oid(batch_id, "Batch")
-    await inventory.adjust(db, oid, ObjectId(body.location_id), body.delta, reason=body.reason, note=body.note, actor=auth.user)
-    await audit.record(db, "stock.adjusted", request=request, actor=auth.user, target_type="batch", target_id=oid,
-                       delta=body.delta, location_id=body.location_id, adjustment_reason=body.reason, note=body.note)
+    # P6: the adjustment, its ledger entry and this audit event are stored together (app/inventory.py `_adjust_audited`).
+    event = audit.build_event("stock.adjusted", request=request, actor=auth.user, target_type="batch", target_id=oid,
+                              delta=body.delta, location_id=body.location_id, adjustment_reason=body.reason, note=body.note)
+    await inventory.adjust(db, oid, ObjectId(body.location_id), body.delta, reason=body.reason, note=body.note, actor=auth.user, event=event)
     return await get_batch(batch_id, db, auth)
 
 

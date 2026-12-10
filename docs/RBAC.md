@@ -120,6 +120,20 @@ make orders ready for dispatch by allocating and reserving released stock (`orde
 Sales and finance keep read-only `shipments:view`. Dispatch still moves the reserved stock out through the
 inventory ledger and is audited as before.
 
+P5 rules:
+
+- **Dispatch** stays with `shipments:manage`.
+  - The server checks again, per line, the release, quality approval, expiry and approved minimum shelf life of
+    every batch, set by compliance (`inventory:release`, `compliance:manage`). Operations cannot override them.
+  - Refused dispatches are audited (`shipment.dispatch_refused`).
+- **Minimum shelf-life rules**:
+  - proposed, approved, rejected and retired with `compliance:manage`;
+  - four eyes: the proposer can never decide their own rule, super administrators included (`403 four_eyes`,
+    audited);
+  - listed with `compliance:view`.
+- **Bank references**: one bank transfer verifies one payment (`payments:verify`). There is no override for any
+  role. Who could authorise one is an open business decision.
+
 ## Manufacturers
 
 Inventory and compliance administrators keep the manufacturer directory (`manufacturers:manage`:
@@ -150,3 +164,13 @@ and the database update itself only matches a payment recorded by someone else. 
 and rejections are audited (`payment.verify_refused`, `payment.reject_refused`, outcome `denied`); a
 refusal stands even if that audit record cannot be written. Payments a buyer reported are reviewed by
 finance as before. Roles without `payments:verify` remain refused (`403 forbidden`).
+
+
+## Refunds and refused actions (P6)
+
+`payments:refund` (finance admin; super admin through all permissions) requests, approves, rejects, cancels and records
+refunds. Four eyes per refund: the requester can neither decide nor record the payout, enforced both in the route
+(`403 four_eyes`, audited) and in the database filter. Sales, compliance, inventory and operations cannot refund. In the
+capability matrix it appears as `payments.manage`. Order cancellation still needs `orders:cancel`; it is refused while
+payments await verification. Every RBAC refusal of a state-changing request is audited (`access.denied`) and rate
+limited per account (30 per 10 minutes, then `429`).

@@ -50,6 +50,8 @@ async function Staff({ searchParams }: { searchParams: PageProps<"/admin/staff">
         <div className="mt-3 flex flex-wrap gap-4 text-sm">
           <Link href={`${authRoutes.adminStaffInvitations}#invite`} className="font-semibold text-brand-800 hover:underline">Invite a staff member</Link>
           <Link href={authRoutes.adminStaffInvitations} className="font-semibold text-brand-800 hover:underline">Invitations</Link>
+          <Link href={authRoutes.adminStaffPrivileged} className="font-semibold text-brand-800 hover:underline">Super administrator requests</Link>
+          <Link href={authRoutes.adminStaffAccessReview} className="font-semibold text-brand-800 hover:underline">Access review</Link>
         </div>
       }>
       <p className="mb-5 max-w-3xl text-sm text-muted">

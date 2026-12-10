@@ -139,7 +139,8 @@ async function Profile({ params }: { params: PageProps<"/admin/staff/[id]">["par
 
           <Panel title="Change role" id="staff-role">
             {s.is_self ? <p className="text-sm text-muted">You cannot change your own role. Another super administrator has to do it.</p> : (
-              <ApiForm key={`role-${version}`} endpoint={`/api/admin/staff/${s.id}/role`} submitLabel="Change role" success="Role changed."
+              <ApiForm key={`role-${version}`} endpoint={`/api/admin/staff/${s.id}/role`} submitLabel="Change role"
+                success="Done. Making someone a super administrator is not applied yet: it waits for a second super administrator's approval under Super administrator requests."
                 confirm={`Change the role of ${s.full_name}? Their permissions change at once and they are signed out.`}
                 fields={[
                   { name: "role", label: "New role", type: "select", wide: true, defaultValue: s.role,

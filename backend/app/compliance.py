@@ -217,13 +217,16 @@ async def decide(db: AsyncDatabase, settings: Settings, rec: dict[str, Any], bod
             "evidence": [{"document_id": d["_id"], "document_type": d["document_type"], "version": d["version"], "expiry_date": d.get("expiry_date")}
                          for d in evidence],
         })
-    updated = await db.product_eligibility.find_one_and_update(
-        {"_id": rec["_id"], "version": rec["version"]}, {"$set": fields, "$inc": {"version": 1}}, return_document=ReturnDocument.AFTER)
+    # P6: the decision and its audit event are stored together (app/audited.py).
+    from . import audited
+
+    event = audit.build_event(f"eligibility.{body.status}", request=request, actor=actor, target_type="eligibility", target_id=rec["_id"],
+                              before=eligibility_snapshot(rec), after=eligibility_snapshot({**rec, **fields, "version": rec["version"] + 1}),
+                              reason=body.note, country=rec["country_code"], product_id=str(rec["product_id"]))
+    updated = await audited.apply(db, "product_eligibility", query={"_id": rec["_id"], "version": rec["version"]},
+                                  update={"$set": fields, "$inc": {"version": 1}}, event=event)
     if updated is None:
         raise ApiError(409, "conflict", "This record has changed since you opened it. Reload it.")
-    await audit.record(db, f"eligibility.{body.status}", request=request, actor=actor, target_type="eligibility", target_id=rec["_id"],
-                       before=eligibility_snapshot(rec), after=eligibility_snapshot(updated), reason=body.note,
-                       country=rec["country_code"], product_id=str(rec["product_id"]))
     return updated
 
 

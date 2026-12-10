@@ -5,7 +5,8 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .domain import COUNTRY_ROLES, DOCUMENT_OWNERS, ELIGIBILITY_DECISIONS, PROFILE_VERIFICATION, REGISTRATION_STATUSES, REQUIREMENT_SCOPES
+from .domain import (COUNTRY_ROLES, DOCUMENT_OWNERS, ELIGIBILITY_DECISIONS, MARKETS, PROFILE_VERIFICATION, REGISTRATION_STATUSES,
+                     REQUIREMENT_SCOPES)
 from .models import OptText, Strict
 
 Reason = Field(min_length=5, max_length=1000)
@@ -120,3 +121,39 @@ class ExportNotApplicableIn(Strict):
         if self.not_applicable and not (self.reason and len(self.reason) >= 10):
             raise ValueError("Explain in at least 10 characters why this document is not needed.")
         return self
+
+
+# ---------------------------------------------------------------- P5-C: minimum remaining shelf life
+
+
+class ShelfLifeRuleIn(Strict):
+    """A minimum remaining shelf-life rule as Compliance found it in a regulatory requirement. It counts only once another
+    compliance user approves it. The values come from the requirement: the platform suggests none."""
+    market: Literal[MARKETS]  # type: ignore[valid-type]
+    scope: Literal["market", "category", "product"]
+    product_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")
+    therapeutic_category: OptText = Field(default=None, max_length=80)
+    min_remaining_days: int = Field(ge=0, le=3650)
+    basis: str = Field(min_length=10, max_length=2000, description="The regulatory requirement (and its source) this rule records.")
+    effective_from: date
+
+    @model_validator(mode="after")
+    def _scope(self) -> "ShelfLifeRuleIn":
+        if self.scope == "product" and (not self.product_id or self.therapeutic_category):
+            raise ValueError("A product rule names the product (and no category).")
+        if self.scope == "category" and (not self.therapeutic_category or self.product_id):
+            raise ValueError("A category rule names the therapeutic category (and no product).")
+        if self.scope == "market" and (self.product_id or self.therapeutic_category):
+            raise ValueError("A rule for the whole market names no product or category.")
+        return self
+
+
+class ShelfLifeDecisionIn(Strict):
+    version: int = Field(ge=1)
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=5, max_length=2000)
+
+
+class ShelfLifeRetireIn(Strict):
+    version: int = Field(ge=1)
+    reason: str = Field(min_length=10, max_length=2000)

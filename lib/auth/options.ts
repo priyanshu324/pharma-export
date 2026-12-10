@@ -38,6 +38,8 @@ export const authRoutes = {
   adminDocuments: "/admin/documents",
   adminStaff: "/admin/staff",
   adminStaffInvitations: "/admin/staff/invitations",
+  adminStaffPrivileged: "/admin/staff/privileged",
+  adminStaffAccessReview: "/admin/staff/access-review",
   adminAuditLogs: "/admin/audit-logs",
   acceptInvitation: "/accept-invitation",
   adminEnquiries: "/admin/enquiries",

@@ -35,7 +35,7 @@ async function Invitations() {
 
   return (
     <AdminFrame me={me} section="staff" title="Staff invitations"
-      header={<div className="mt-3 text-sm"><Link href={authRoutes.adminStaff} className="font-semibold text-brand-800 hover:underline">All staff</Link></div>}>
+      header={<div className="mt-3 text-sm"><Link href={authRoutes.adminStaff} className="font-semibold text-brand-800 hover:underline">All staff</Link>{" · "}<Link href={authRoutes.adminStaffPrivileged} className="font-semibold text-brand-800 hover:underline">Super administrator requests</Link></div>}>
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="lg:col-span-3">
           <h2 className="text-lg font-bold text-brand-900">Open and past invitations</h2>
@@ -80,7 +80,8 @@ async function Invitations() {
         <div className="lg:col-span-2">
           <Panel title="Invite a staff member" id="invite"
             description="They receive a single-use link to choose their own password. No password is ever set or sent by an administrator.">
-            <ApiForm endpoint="/api/admin/staff" submitLabel="Send invitation" success="Invitation sent."
+            <ApiForm endpoint="/api/admin/staff" submitLabel="Send invitation"
+              success="Done. An invitation as super administrator is not sent yet: it waits for a second super administrator's approval under Super administrator requests."
               fields={[
                 { name: "full_name", label: "Full name", wide: true },
                 { name: "email", label: "Business email", wide: true },

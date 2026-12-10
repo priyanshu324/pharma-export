@@ -16,11 +16,14 @@ from fastapi import APIRouter, Depends, Query, Request
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .. import accounts, audit, compliance, registry
+from .. import accounts, audit, audited, compliance, registry, shelf_life
 from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_any_permission, require_permission
 from ..domain import ELIGIBILITY_DECISIONS, ELIGIBILITY_STATUSES, OWNER_DOCUMENT_TYPES, SCOPE_OWNER
 from ..errors import ApiError
 from ..models_compliance import (
+    ShelfLifeDecisionIn,
+    ShelfLifeRetireIn,
+    ShelfLifeRuleIn,
     CountryCreateIn,
     CountryReviewIn,
     CountryUpdateIn,
@@ -376,3 +379,110 @@ async def set_export_document(row_id: str, body: ExportNotApplicableIn, request:
     await audit.record(db, "export_document.updated", request=request, actor=auth.user, target_type="shipment", target_id=row["shipment_id"],
                        before=snap(row), after=snap(updated), reason=body.reason, document_type=row["document_type"])
     return await _checklist(db, row["shipment_id"], auth)
+
+
+
+# ---------------------------------------------------------------- P5-C: minimum remaining shelf life (app/shelf_life.py)
+
+
+async def _rule(db, rule_id: str) -> dict[str, Any]:
+    rule = await db.shelf_life_rules.find_one({"_id": _oid(rule_id, "Rule")})
+    if rule is None:
+        raise ApiError(404, "not_found", "Rule not found.")
+    return rule
+
+
+async def _rule_view(db, rule: dict[str, Any]) -> dict[str, Any]:
+    ids = {rule.get("proposed_by"), rule.get("decided_by"), *(h.get("actor_id") for h in rule.get("history", []))}
+    return shelf_life.view(rule, await _names(db, ids))
+
+
+@router.get("/shelf-life-rules")
+async def list_shelf_life_rules(db: DbDep, auth: View, market: Annotated[str | None, Query(max_length=40)] = None,
+                                status: Annotated[str | None, Query(pattern="^(proposed|approved|rejected|retired)$")] = None) -> dict:
+    """Every rule (newest first) and, per market, whether an approved rule for all products is in place. A market or
+    product with no approved rule is *unconfigured*: dispatch there is blocked until Compliance approves one."""
+    query: dict[str, Any] = {}
+    if market:
+        query["market"] = market
+    if status:
+        query["status"] = status
+    rows = [r async for r in db.shelf_life_rules.find(query).sort("created_at", -1).limit(500)]
+    ids = {x for r in rows for x in (r.get("proposed_by"), r.get("decided_by"))}
+    names = await _names(db, ids)
+    from ..domain import MARKETS
+
+    today = datetime.now(UTC)
+    coverage = {mk: bool(await db.shelf_life_rules.count_documents(
+        {"market": mk, "scope": "market", "status": "approved", "effective_from": {"$lte": today}}, limit=1)) for mk in MARKETS}
+    products = [{"id": str(x["_id"]), "name": x["name"]} async for x in db.products.find({}, {"name": 1}).sort("name", 1).limit(1000)]
+    categories = sorted(c for c in await db.products.distinct("therapeutic_category") if c)
+    return {"items": [shelf_life.view(r, names) for r in rows], "market_rule_in_place": coverage, "markets": list(MARKETS),
+            "products": products, "therapeutic_categories": categories, "can_manage": Permission.COMPLIANCE_MANAGE in auth.permissions,
+            "me": str(auth.user["_id"])}
+
+
+@router.post("/shelf-life-rules", status_code=201)
+async def propose_shelf_life_rule(body: ShelfLifeRuleIn, request: Request, db: DbDep, auth: Manage) -> dict:
+    now = datetime.now(UTC)
+    product = None
+    if body.product_id:
+        product = await db.products.find_one({"_id": ObjectId(body.product_id)}, {"name": 1})
+        if product is None:
+            raise ApiError(422, "validation_error", "Choose an existing product.", fields={"product_id": "Choose an existing product."})
+    rule = {"market": body.market, "scope": body.scope, "product_id": product["_id"] if product else None,
+            "product_name": product["name"] if product else None, "therapeutic_category": body.therapeutic_category,
+            "min_remaining_days": body.min_remaining_days, "basis": body.basis, "effective_from": shelf_life.as_datetime(body.effective_from),
+            "status": "proposed", "proposed_by": auth.user["_id"], "proposed_at": now, "decided_by": None, "decided_at": None,
+            "decision_note": None, "history": [{"status": "proposed", "note": body.basis[:2000], "actor_id": auth.user["_id"], "at": now}],
+            "version": 1, "created_at": now, "updated_at": now}
+    rule["_id"] = (await db.shelf_life_rules.insert_one(rule)).inserted_id
+    await audit.record(db, "shelf_life.proposed", request=request, actor=auth.user, target_type="shelf_life_rule", target_id=rule["_id"],
+                       after={k: rule[k] for k in ("market", "scope", "min_remaining_days", "therapeutic_category")},
+                       product=rule["product_name"], effective_from=body.effective_from.isoformat())
+    return {"rule": await _rule_view(db, rule)}
+
+
+@router.post("/shelf-life-rules/{rule_id}/decision")
+async def decide_shelf_life_rule(rule_id: str, body: ShelfLifeDecisionIn, request: Request, db: DbDep, auth: Manage) -> dict:
+    """Approve or reject a proposed rule. Four eyes: never the person who proposed it."""
+    rule = await _rule(db, rule_id)
+    if rule["proposed_by"] == auth.user["_id"]:
+        await audit.record(db, "shelf_life.decision_refused", request=request, actor=auth.user, target_type="shelf_life_rule",
+                           target_id=rule["_id"], reason="four_eyes")
+        raise ApiError(403, "four_eyes", "You proposed this rule, so another compliance user has to decide it.")
+    if rule["status"] != "proposed":
+        raise ApiError(409, "invalid_transition", "This rule has already been decided.")
+    now = datetime.now(UTC)
+    target = "approved" if body.decision == "approve" else "rejected"
+    event = audit.build_event(f"shelf_life.{target}", request=request, actor=auth.user, target_type="shelf_life_rule", target_id=rule["_id"],
+                              before={"status": "proposed"}, after={"status": target}, reason=body.note, market=rule["market"],
+                              scope=rule["scope"], min_remaining_days=rule["min_remaining_days"])
+    updated = await audited.apply(
+        db, "shelf_life_rules", query={"_id": rule["_id"], "status": "proposed", "version": body.version, "proposed_by": {"$ne": auth.user["_id"]}},
+        update={"$set": {"status": target, "decided_by": auth.user["_id"], "decided_at": now, "decision_note": body.note, "updated_at": now},
+                "$inc": {"version": 1}, "$push": {"history": {"status": target, "note": body.note, "actor_id": auth.user["_id"], "at": now}}},
+        event=event)
+    if updated is None:
+        raise ApiError(409, "stale_version", "This rule has changed. Reload it.")
+    return {"rule": await _rule_view(db, updated)}
+
+
+@router.post("/shelf-life-rules/{rule_id}/retire")
+async def retire_shelf_life_rule(rule_id: str, body: ShelfLifeRetireIn, request: Request, db: DbDep, auth: Manage) -> dict:
+    """Stop applying an approved rule (for example when the requirement changes). Retiring only makes dispatch stricter:
+    without another approved rule the product is unconfigured again and its dispatch is blocked."""
+    rule = await _rule(db, rule_id)
+    if rule["status"] != "approved":
+        raise ApiError(409, "invalid_transition", "Only an approved rule can be retired.")
+    now = datetime.now(UTC)
+    event = audit.build_event("shelf_life.retired", request=request, actor=auth.user, target_type="shelf_life_rule", target_id=rule["_id"],
+                              before={"status": "approved"}, after={"status": "retired"}, reason=body.reason, market=rule["market"])
+    updated = await audited.apply(
+        db, "shelf_life_rules", query={"_id": rule["_id"], "status": "approved", "version": body.version},
+        update={"$set": {"status": "retired", "updated_at": now}, "$inc": {"version": 1},
+                "$push": {"history": {"status": "retired", "note": body.reason, "actor_id": auth.user["_id"], "at": now}}},
+        event=event)
+    if updated is None:
+        raise ApiError(409, "stale_version", "This rule has changed. Reload it.")
+    return {"rule": await _rule_view(db, updated)}

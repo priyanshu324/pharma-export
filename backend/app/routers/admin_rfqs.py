@@ -518,6 +518,27 @@ async def approve_quotation(quotation_id: str, body: OptionalNoteIn, request: Re
     now = datetime.now(UTC)
     valid_until = valid_until_from(now, q["content"]["validity_days"])
     first = q.get("published") is None
+    # P6: the approval (which sends the quotation), its two audit events, the RFQ moving to quoted and the notices are
+    # stored together (app/audited.py, app/followups.py).
+    ev_sent = audit.build_event("quotation.sent", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
+                                revision=q["revision"], valid_until=valid_until.isoformat())
+    event = audit.build_event("quotation.approved", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
+                              revision=q["revision"], note=body.note, payment_policy=q["content"]["payment_plan"]["policy"],
+                              payment_terms=q["content"]["payment_terms"], sent_event=str(ev_sent["_id"]))
+    if first:
+        title = f"Your quotation {q['reference']} is ready"
+        text = f"We have sent a quotation for your request {rfq['reference']}. Review it in the buyer portal before {valid_until.date().isoformat()}."
+    else:
+        title = f"Quotation {q['reference']} was updated"
+        text = f"Revision {q['revision']} of your quotation is ready. Review it in the buyer portal before {valid_until.date().isoformat()}."
+    after = [followups.audit_event(ev_sent),
+             followups.spec("rfq.quoted", rfq_id=rfq["_id"], note=f"Quotation {q['reference']} sent."),
+             *followups.org_notice(q["organization_id"], kind="quotation.sent" if first else "quotation.updated", level="action",
+                                   title=title, body=text, link=f"/portal/quotations/{q['_id']}"),
+             *followups.staff_notice(await team_for(db, q), exclude=auth.user["_id"], kind="quotation.approved", level="info",
+                                     title=f"{q['reference']} approved and sent",
+                                     body=f"Approved by {auth.user['full_name']}." + (f"\n\n{body.note}" if body.note else ""),
+                                     link=f"/admin/quotations/{q['_id']}")]
     q = await transition(
         db, q, sources={QS.PENDING_APPROVAL}, target=QS.SENT, actor_id=auth.user["_id"], note=body.note,
         set_fields={
@@ -525,30 +546,9 @@ async def approve_quotation(quotation_id: str, body: OptionalNoteIn, request: Re
             "viewed_at": None, "buyer_response": None,
             "published": {"revision": q["revision"], "content": q["content"], "buyer": q["buyer"], "sent_at": now, "valid_until": valid_until},
         },
+        event=event, follow_ups=after,
     )
-    now2 = datetime.now(UTC)
-    await db.rfqs.update_one(
-        {"_id": rfq["_id"], "status": RS.APPROVED.value},
-        {"$set": {"status": RS.QUOTED.value, "updated_at": now2},
-         "$push": {"history": {"status": RS.QUOTED.value, "note": f"Quotation {q['reference']} sent.", "actor_id": auth.user["_id"], "at": now2}}},
-    )
-    await audit.record(db, "quotation.approved", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
-                       revision=q["revision"], note=body.note, payment_policy=q["content"]["payment_plan"]["policy"],
-                       payment_terms=q["content"]["payment_terms"])
-    await audit.record(db, "quotation.sent", request=request, actor=auth.user, target_type="quotation", target_id=q["_id"],
-                       revision=q["revision"], valid_until=valid_until.isoformat())
-    if first:
-        title = f"Your quotation {q['reference']} is ready"
-        text = f"We have sent a quotation for your request {rfq['reference']}. Review it in the buyer portal before {valid_until.date().isoformat()}."
-    else:
-        title = f"Quotation {q['reference']} was updated"
-        text = f"Revision {q['revision']} of your quotation is ready. Review it in the buyer portal before {valid_until.date().isoformat()}."
-    await notifications.notify_organization(db, q["organization_id"], kind="quotation.sent" if first else "quotation.updated",
-                                            level="action", title=title, body=text, link=f"/portal/quotations/{q['_id']}")
-    await _email_buyers(db, settings, q["organization_id"], title, text)
-    await notify_staff(db, await team_for(db, q), exclude=auth.user["_id"], kind="quotation.approved", level="info",
-                       title=f"{q['reference']} approved and sent", body=f"Approved by {auth.user['full_name']}." + (f"\n\n{body.note}" if body.note else ""),
-                       link=f"/admin/quotations/{q['_id']}")
+    await followups.run_due(db, settings, source_id=q["_id"])
     return {"quotation": await _quotation_detail(db, q, auth)}
 
 

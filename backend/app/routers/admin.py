@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from .. import accounts, audit, documents, mfa, notifications, sessions
+from .. import accounts, audit, audited, documents, followups, mfa, notifications, sessions
 from ..deps import Auth, DbDep, SettingsDep, csrf_protect, require_permission
 from ..domain import VerificationStatus as VS
 from ..errors import ApiError
@@ -200,32 +200,31 @@ async def _transition(
     db, settings, request: Request, auth: Auth, org: dict[str, Any], *, sources: set[VS], target: VS, action: str,
     note: str | None, extra_set: dict[str, Any] | None = None, message: tuple[str, str] | None = None,
 ) -> None:
+    """A buyer verification decision, stored together with its audit event and the company's notice and email (P6:
+    app/audited.py, app/followups.py). Matching on the current status makes concurrent decisions safe: only one wins."""
     now = datetime.now(UTC)
-    result = await db.organizations.update_one(
-        # Matching on the current status makes concurrent decisions safe: only one wins.
-        {"_id": org["_id"], "verification.status": {"$in": [s.value for s in sources]}},
-        {
-            "$set": {"verification.status": target.value, "verification.note": note, "verification.decided_at": now,
-                     "verification.decided_by": auth.user["_id"], "updated_at": now, **(extra_set or {})},
-            "$push": {"verification.history": {"status": target.value, "note": note, "actor_id": auth.user["_id"], "at": now}},
-        },
-    )
-    if result.matched_count == 0:
-        raise ApiError(409, "invalid_transition", "This application has changed. Reload it and try again.")
-    await audit.record(db, action, request=request, actor=auth.user, target_type="organization", target_id=org["_id"],
-                       from_status=org["verification"]["status"], to_status=target.value, note=note)
+    event = audit.build_event(action, request=request, actor=auth.user, target_type="organization", target_id=org["_id"],
+                              from_status=org["verification"]["status"], to_status=target.value, note=note)
+    after: list[dict[str, Any]] = []
     message = message or BUYER_MESSAGES.get(target)
     if message:
         subject, intro = message
         body = intro + (f"\n\nMessage from our team:\n{note}" if note else "")
-        async for user in db.users.find({"organization_id": org["_id"], "status": "active"}):
-            await accounts.notify(db, settings, user, subject, body)
         level = {VS.APPROVED: "info", VS.INFO_REQUESTED: "action"}.get(target, "warning")
         if action == "buyer.reinstated":
             level = "info"
-        await notifications.notify_organization(
-            db, org["_id"], kind=action, level=level, title=subject, body=body, link="/account"
-        )
+        after = followups.org_notice(org["_id"], kind=action, level=level, title=subject, body=body, link="/account")
+    updated = await audited.apply(
+        db, "organizations", query={"_id": org["_id"], "verification.status": {"$in": [s.value for s in sources]}},
+        update={
+            "$set": {"verification.status": target.value, "verification.note": note, "verification.decided_at": now,
+                     "verification.decided_by": auth.user["_id"], "updated_at": now, **(extra_set or {})},
+            "$push": {"verification.history": {"status": target.value, "note": note, "actor_id": auth.user["_id"], "at": now}},
+        },
+        event=event, follow_ups=after)
+    if updated is None:
+        raise ApiError(409, "invalid_transition", "This application has changed. Reload it and try again.")
+    await followups.run_due(db, settings, source_id=org["_id"])
 
 
 @router.post("/buyers/{org_id}/decision")

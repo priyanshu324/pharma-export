@@ -111,6 +111,14 @@ Payments are never treated as received until finance verifies them against the b
    the web address, so a searched list can be bookmarked, and **Export CSV** exports exactly the
    searched rows.
 
+**One bank transfer, one payment (P5-D).**
+- When you verify, the bank reference is compared ignoring spaces, case and separators.
+- If it already verified another payment, verification is refused and the attempt is recorded. Check the
+  statement for this payment's own transfer.
+- A payment quoting the same transaction reference as another shows a warning. That is not a block: two payers
+  can quote the same invoice number.
+- There is no override.
+
 ## 5. Shipments (operations administrators)
 
 Inventory administrators make an approved order ready by allocating released stock (inventory
@@ -124,6 +132,15 @@ confirmation); operations administrators then run the shipment. Approved orders 
 3. **Dispatch** needs the tracking reference, the verified advance (or a legacy order's verified prepayment)
    and the mandatory export documents.
    Update the status as the shipment moves (in transit, delayed with a reason, delivered).
+   **Dispatch is all or nothing.**
+   - Every batch is checked again on the dispatch date: still reserved for this order, released, quality approved,
+     not expired, and with at least the minimum shelf life Compliance approved for the destination.
+   - If any line fails, nothing leaves and the reasons are listed, for example "LOT-7: 120 days left on the dispatch
+     date; the Nepal rule for all products requires at least 180".
+   - If a dispatch is interrupted, it is completed or undone automatically. Never record stock movements by hand
+     to "fix" it.
+   - Clicking **Update status** twice does not dispatch twice.
+   **One open shipment per order.** Cancel a shipment to prepare a new one; the order returns to approved.
 4. **Search**: the shipments list searches the shipment reference, tracking reference, carrier, order
    reference and buyer name, and filters by order, buyer company, status and a date range (created,
    dispatched, ETA or delivered), sorted by last update, creation or ETA. Export CSV follows the search.
@@ -167,6 +184,15 @@ export is recorded in the audit log.
    Approvals expire at the review date or when a document they rely on expires.
 3. The system shows "approved by compliance" only as a record of your decision; it never claims a
    product is legally approved for export or import.
+4. **Minimum shelf life** (Compliance → Minimum shelf life).
+   - Record the minimum number of days a batch must still have before expiry on the day it is dispatched, per
+     market, for all products, a therapeutic category or one product, with the regulatory basis and its source.
+     The system suggests no values.
+   - A second compliance reviewer approves or rejects each rule.
+   - The most specific approved rule applies. Allocation skips batches below it.
+   - Where no approved rule covers a product, stock can still be reserved, but **dispatch is blocked** until a
+     rule is approved.
+   - Retiring a rule makes dispatch stricter, never looser.
 
 ## 8. Documents
 
@@ -298,3 +324,17 @@ host operator can run `python -m app.cli reset-mfa --email ...` (also audited).
 
 **My account** also shows your active sessions; sign out other devices or everywhere. Password
 reset is available from the sign-in page. Staff accounts are created by a super administrator.
+
+
+## Refunds and cancelled orders (P6)
+
+**Cancelling an order that has payments.** Settle any payment awaiting verification first (verify, mark as not
+confirmed, or void it); the cancellation is refused until then. Verified payments stay as they are: finance receives a
+"Refund due" notice and refunds them on the payment's page. A payment reported for an order that is already cancelled
+can no longer be verified; void or reject it.
+
+**Refunding a payment** (finance). Open the verified payment, then *Refunds* → *Request refund*: the amount (at most
+what is still refundable) and the reason. Another finance user approves or rejects it, and once the money has left the
+bank, records it as paid with the bank reference of the outgoing transfer; the buyer is then told. A request can be
+cancelled while it awaits a decision. Nothing is deleted: rejected and cancelled refunds stay listed, and the payment's
+history shows every step.

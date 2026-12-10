@@ -61,7 +61,7 @@ MODULE_ACTIONS: dict[str, dict[str, tuple[Permission, ...]]] = {
     # Financial records are never deleted; verification is by a second person (never the one who recorded it).
     # Voiding ("archive") applies only to payments still awaiting verification, with a reason; the record is kept.
     "payments": {"view": (P.PAYMENTS_VIEW,), "create": (P.PAYMENTS_RECORD,), "approve": (P.PAYMENTS_VERIFY,), "archive": (P.PAYMENTS_VOID,),
-                 "export": (P.PAYMENTS_RECORD,)},
+                 "export": (P.PAYMENTS_RECORD,), "manage": (P.PAYMENTS_REFUND,)},  # manage: refunds (P6)
     # Shipments belong to Operations (and super admin) only.
     "shipments": {"view": (P.SHIPMENTS_VIEW,), "create": (P.SHIPMENTS_MANAGE,), "edit": (P.SHIPMENTS_MANAGE,), "manage": (P.SHIPMENTS_MANAGE,),
                   "export": (P.SHIPMENTS_VIEW,)},

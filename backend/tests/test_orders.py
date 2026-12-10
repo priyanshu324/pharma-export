@@ -41,7 +41,23 @@ def flow(setup, browser, h):  # noqa: F811
     assert s["buyer"].post(f"/api/portal/quotations/{q['id']}/accept", json={"accept_terms": True, "revision": 1,
                                                                              "purchase_order_reference": "PO-77"}).status_code == 200
     s["q"] = q
+    # P5-C: dispatch needs a Compliance-approved minimum shelf-life rule for the destination (test value, not a real one).
+    s["comp2"] = staff(browser, h, "compliance_admin")
+    shelf_life_rule(s, "Nepal", 90)
     return s
+
+
+def shelf_life_rule(s, market, days, *, scope="market", **extra):
+    """Propose a shelf-life rule as one compliance user and approve it as another (four eyes). Returns the rule."""
+    body = {"market": market, "scope": scope, "min_remaining_days": days, "basis": "Test rule: importer requirement on file.",
+            "effective_from": (date.today() - timedelta(days=1)).isoformat(), **extra}
+    r = s["comp"].post("/api/admin/compliance/shelf-life-rules", json=body)
+    assert r.status_code == 201, r.text
+    rule = r.json()["rule"]
+    r = s["comp2"].post(f"/api/admin/compliance/shelf-life-rules/{rule['id']}/decision",
+                        json={"version": rule["version"], "decision": "approve", "note": "Checked against the requirement."})
+    assert r.status_code == 200, r.text
+    return r.json()["rule"]
 
 
 def create_order(s):
