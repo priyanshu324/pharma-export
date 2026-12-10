@@ -6,8 +6,9 @@ which was abandoned before any infrastructure was created and has been removed f
 > **Status: prepared, not deployed.** No Vercel project, backend service, Atlas cluster, domain or email
 > account has been created. Nothing has been paid for, the code has not left this computer, and no
 > customer or manufacturer has been contacted. Section 13 lists what is done and what is not.
-> **One decision is yours before anything can be created: the backend host and its monthly cost
-> (§12).**
+> **Backend host chosen (10 Dec 2026): option V, a 4 GB Linux VM running
+> `deploy/docker-compose.api-host.yml`.** Still yours before anything is created: the VM provider and region,
+> and approval of its monthly cost (§12.1).
 
 Related documents:
 
@@ -266,7 +267,7 @@ payments.
 | 1 | **Choose the backend host and approve its monthly cost (§12)** | you |
 | 2 | Create a private GitHub repository, then approve the push of `main` | you create it; I push only after your yes |
 | 3 | Atlas: a staging project and a Free cluster in the backend host's region; the `pharmaApp` custom role and app user; a schema user; a read-only backup user; an IP Access List with the backend's outbound addresses | you (I can prepare the role definition) |
-| 4 | Backend host: API service from `backend/Dockerfile`; clamd as a private service; the maintenance job; secrets set in the host's dashboard; health check path `/api/health` | you create the services; I can prepare the configuration files once the host is chosen |
+| 4 | Backend host (option V): create the VM and bring up `deploy/docker-compose.api-host.yml` with its `deploy/.env` (§16) | you create the VM and fill in `deploy/.env`; I can run the commands over SSH once you supply the address |
 | 5 | Run `init-db` with the schema user, then remove that user's access | you run it, with my instructions |
 | 6 | **Prove transactions on Atlas**: run the replica-set backend suite with `TEST_MONGODB_URI` pointed at a throwaway database in the staging project | together |
 | 7 | Vercel: import the repository; set `BACKEND_URL`, `BACKEND_PROXY_SECRET` and `NEXT_PUBLIC_SITE_URL` for Preview; create the `staging` branch and alias; turn on Deployment Protection | you |
@@ -322,7 +323,7 @@ Plus, in every option:
 | Email | capture inbox or free tier ($0) | Resend, Postmark or SES, from about $0 to $15 |
 | Domain | `*.vercel.app` ($0) | your existing domain |
 
-**Recommendation: V (a 4 GB VM running the existing backend compose services) for staging and production.**
+**Chosen by the owner on 10 Dec 2026: V (a 4 GB VM running the backend compose services).**
 
 - It costs the least and needs no code or configuration changes beyond what is in the repository.
 - It runs ClamAV comfortably.
@@ -348,6 +349,32 @@ Sources: [Vercel rewrites and origin-secret transform](https://vercel.com/docs/r
 [Atlas Flex costs](https://www.mongodb.com/docs/atlas/billing/atlas-flex-costs/),
 [MongoDB pricing](https://www.mongodb.com/pricing).
 
+### 12.1 VM provider for option V (decision and cost approval needed)
+
+The VM needs:
+
+- 4 GB RAM and 2 vCPU, x86-64 (the default ClamAV image);
+- Ubuntu 24.04 with cloud-init user data;
+- a static public IPv4 for the Atlas access list and the API's DNS record;
+- a region near India, where Atlas has a matching region.
+
+Prices are approximate (December 2026). Confirm them on the provider's page before you approve.
+
+| Provider and region | Plan | Est. monthly | Static IP | Notes |
+|---|---|---|---|---|
+| **DigitalOcean, Bangalore (BLR1)** (recommended) | Basic 2 vCPU / 4 GB | about $24 | Reserved IP, free while it is assigned to a droplet | In India. Atlas has AWS Mumbai (`ap-south-1`) close by. Simple billing. |
+| AWS Lightsail, Mumbai (`ap-south-1`) | 4 GB / 2 vCPU | about $24 (AWS's own pages disagree; confirm) | Static IP, free while it is attached (confirm) | Same region as Atlas on AWS. A third-party source says the Mumbai bundles include half the usual transfer allowance. |
+| Hetzner, Singapore | CPX / CX | unclear | Primary IP, small charge | Not recommended: since mid-2026, ordering new servers is restricted and the prices went up |
+
+Sources: [DigitalOcean droplet pricing](https://www.digitalocean.com/pricing/droplets),
+[Lightsail pricing](https://aws.amazon.com/lightsail/pricing/),
+[Lightsail bundles](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-bundles.html),
+[Hetzner price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/).
+
+**Memory on 4 GB.** The steady load is about 2 GB: ClamAV about 1.4 GB, plus the API, the worker and Caddy.
+ClamAV peaks at about 2.8 GB while it reloads signatures, so `deploy/cloud-init.yaml` adds 2 GB of swap.
+If memory alerts persist on staging, move to 8 GB (about double the price).
+
 ## 13. What is done and what is not
 
 **Done in the repository (verified on this computer):**
@@ -356,11 +383,14 @@ Sources: [Vercel rewrites and origin-secret transform](https://vercel.com/docs/r
 - Added the origin lock (API settings, middleware and visitor-address handling) with tests, `vercel.json`,
   the server-side secret header and CDN caching off for `/api/*` on Vercel. All of it is off by default:
   local development, the test suites and the Docker Compose deployment behave exactly as before.
-- Kept the generic Docker Compose deployment ([DEPLOYMENT.md](DEPLOYMENT.md)) unchanged. Option V uses it.
+- Kept the single-server Docker Compose deployment ([DEPLOYMENT.md](DEPLOYMENT.md)).
+- For option V, added `deploy/docker-compose.api-host.yml` (API, worker, ClamAV and Caddy, no website) and
+  `deploy/Caddyfile.api`. Compose refuses to start without `API_DOMAIN`, `SITE_ORIGIN` and `PROXY_SHARED_SECRET`,
+  so the backend cannot come up unlocked. `deploy/cloud-init.yaml` now adds 2 GB of swap.
 
 **Not done, and still required (none of it exists yet):**
 
-- The backend host decision and its cost approval (§12)
+- The VM provider, region and cost approval (§12.1). The host type is decided: option V.
 - A private git remote, and the push
 - Atlas projects, clusters, the custom role, users and access lists
 - The backend services, clamd and the scheduled worker
@@ -404,3 +434,42 @@ Sources: [Vercel rewrites and origin-secret transform](https://vercel.com/docs/r
 - **Server-rendered page requests** reach the API from Vercel's servers, so for those reads the API records
   Vercel's address. This matches today's same-origin setup, where they come from the web container.
   Sign-ins, registrations and other writes go through the proxy and record the visitor's address.
+
+## 16. Option V runbook: the backend VM
+
+You run the steps that need an account, a password or a payment. I can run the rest over SSH, with a key that
+stays on your computer, once you give me the server address.
+
+1. **Create the VM** (provider and region from §12.1): Ubuntu 24.04, 2 vCPU / 4 GB, x86-64.
+   - Paste `deploy/cloud-init.yaml` as user data, with your SSH **public** key in place of the placeholder.
+   - Assign a static/reserved IPv4.
+   - In the provider's firewall, allow 22 only from your addresses, and 80 and 443 from anywhere. Vercel's
+     addresses are not fixed; the origin lock protects the API.
+2. **DNS:** an A record for `API_DOMAIN` (for example `api-staging.<domain>`) pointing at the static IP. Without
+   a company domain, a temporary hostname needs your confirmation first.
+3. **Atlas:** add the static IP, and nothing else, to the staging project's IP Access List.
+4. **Code on the server** in `/srv/pharma`: clone the private repository, or copy a `git bundle` over SSH.
+5. **`deploy/.env`** (mode 600, on the server only): start from `deploy/env.example`. Fill in:
+   - `API_DOMAIN`, `SITE_ORIGIN` and `ACME_EMAIL`;
+   - the Atlas `MONGODB_URI` for the `pharmaApp` user;
+   - new `SECRET_KEY`, `MFA_ENCRYPTION_KEY` and `PROXY_SHARED_SECRET`, generated on the server;
+   - the capture-inbox SMTP settings.
+6. **Schema:** put the schema user's URI in `deploy/.env.admin` (mode 600), then run:
+   `docker compose -f deploy/docker-compose.api-host.yml --env-file deploy/.env --profile setup run --rm init-db`.
+   Delete `deploy/.env.admin` afterwards and remove that user's access in Atlas.
+7. **Start:** `docker compose -f deploy/docker-compose.api-host.yml --env-file deploy/.env up -d --build`.
+   ClamAV loads its signatures first, which takes a few minutes.
+8. **Check from outside:**
+   - `https://<API_DOMAIN>/api/health/ready` returns `ok`.
+   - `https://<API_DOMAIN>/api/auth/csrf` returns 403 `origin_required`.
+   - `https://<API_DOMAIN>/` returns 404.
+   - `/api/health/worker` returns 200 once the first maintenance run has finished.
+9. **Vercel Preview environment:**
+   - `BACKEND_URL=https://<API_DOMAIN>`;
+   - `BACKEND_PROXY_SECRET`, with the same value as on the server;
+   - `NEXT_PUBLIC_SITE_URL`, set to the staging alias.
+
+   Then continue with §10, from step 6.
+
+**Updates:** run `git pull` (or copy a new bundle), then `up -d --build`. **Rollback:** check out the previous
+tag and run `up -d --build`. Backups: `deploy/backup-mongodump.sh` from cron, with a read-only user (§9).

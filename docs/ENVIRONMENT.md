@@ -86,6 +86,9 @@ missing, `FRONTEND_ORIGIN` is not https, `SECRET_KEY` is the placeholder or not 
 |---|---|
 | `DOMAIN` | Public domain without scheme; Caddy obtains certificates for it and redirects `www.`. |
 | `ACME_EMAIL` | Contact for Let's Encrypt expiry notices. |
+| `API_DOMAIN` | API host for Vercel (`deploy/docker-compose.api-host.yml` only): the API's own hostname, served by Caddy with HTTPS. |
+| `SITE_ORIGIN` | API host for Vercel only: the website's origin on Vercel. It becomes the API's `FRONTEND_ORIGIN`. |
+| `PROXY_SHARED_SECRET` | API host for Vercel only: the origin-lock secret, required there (compose refuses to start without it). See the API table. |
 
 ## End-to-end test
 

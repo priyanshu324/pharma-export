@@ -1,0 +1,98 @@
+# Backend host for the Vercel deployment (docs/VERCEL_DEPLOYMENT.md, option V): the API, the maintenance worker and
+# ClamAV on one Linux VM, with Caddy terminating HTTPS for the API's own hostname. The website runs on Vercel and
+# reaches this host only through its /api/* proxy, which adds the origin-lock secret.
+#
+#   cp deploy/env.example deploy/.env   # fill in, including the "API host" block; never commit deploy/.env
+#   docker compose -f deploy/docker-compose.api-host.yml --env-file deploy/.env up -d --build
+#
+# The service definitions match deploy/docker-compose.yml (the single-server stack that also serves the website);
+# keep the two in step. Only Caddy publishes ports (80/443). The API port and clamd are never published.
+
+name: pharma-export-api
+
+services:
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+    volumes:
+      - ./Caddyfile.api:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [edge]
+
+  api:
+    build: { context: ../backend }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      # The website's origin on Vercel (the staging alias for staging): used for the Origin check and email links.
+      FRONTEND_ORIGIN: ${SITE_ORIGIN:?set SITE_ORIGIN in deploy/.env}
+      COOKIE_SECURE: "true"
+      # Caddy's address on the private network may change; trust the network range for X-Forwarded-For.
+      TRUSTED_PROXIES: '["127.0.0.1","::1","172.16.0.0/12"]'
+      # Origin lock: refuse anything that did not come through the website's proxy (health checks excepted), and
+      # take the visitor's address from Vercel's header on requests that carry the secret.
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:?set PROXY_SHARED_SECRET in deploy/.env}
+      PROXY_CLIENT_IP_HEADER: x-vercel-forwarded-for
+      MALWARE_SCAN: clamav
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      INIT_DB_ON_STARTUP: "false"
+    depends_on:
+      clamav: { condition: service_healthy }
+    networks: [edge, app]
+
+  # Private network only: never publish port 3310 (clamd traffic is unauthenticated and unencrypted).
+  clamav:
+    # x86-64 servers. On ARM64 set CLAMAV_IMAGE=clamav/clamav-debian:1.5 in deploy/.env.
+    image: ${CLAMAV_IMAGE:-clamav/clamav:1.5}
+    restart: unless-stopped
+    volumes:
+      - clamav_db:/var/lib/clamav
+    networks: [app]
+
+  # One-off schema setup with the schema user (deploy/.env.admin holds only its MONGODB_URI; delete after use):
+  #   docker compose -f deploy/docker-compose.api-host.yml --env-file deploy/.env --profile setup run --rm init-db
+  init-db:
+    build: { context: ../backend }
+    profiles: [setup]
+    env_file: [.env, .env.admin]
+    environment:
+      ENVIRONMENT: production
+      FRONTEND_ORIGIN: ${SITE_ORIGIN:?set SITE_ORIGIN in deploy/.env}
+      COOKIE_SECURE: "true"
+      MALWARE_SCAN: clamav
+    command: ["python", "-m", "app.cli", "init-db"]
+    networks: [app]
+
+  # Scheduled housekeeping every 30 minutes. Monitor https://<API_DOMAIN>/api/health/worker from outside.
+  maintenance:
+    build: { context: ../backend }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      FRONTEND_ORIGIN: ${SITE_ORIGIN:?set SITE_ORIGIN in deploy/.env}
+      COOKIE_SECURE: "true"
+      INIT_DB_ON_STARTUP: "false"
+      MALWARE_SCAN: clamav
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+    command: ["sh", "-c", "while true; do python -m app.cli maintenance; sleep 1800; done"]
+    networks: [app]
+
+networks:
+  edge: {}
+  app: {}  # not "internal: true": the API needs outbound access to MongoDB Atlas and the SMTP server
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  clamav_db: {}

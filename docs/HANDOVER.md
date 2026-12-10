@@ -9,7 +9,7 @@ production launch.
 | Category | Status |
 |---|---|
 | Development roadmap | **Closed.** All planned engineering work is implemented, tested and committed. |
-| Deployment direction | **Website on Vercel, API, worker and malware scanner on a separate container host, MongoDB Atlas** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)). The repository is prepared, with an origin lock that is off by default and tested. **No infrastructure has been created.** The backend host and its monthly cost await your approval (VERCEL_DEPLOYMENT.md §12). The earlier free-VM preparation was abandoned and removed (it remains in git history). |
+| Deployment direction | **Website on Vercel, API, worker and malware scanner on a separate container host, MongoDB Atlas** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)). The repository is prepared, with an origin lock that is off by default and tested. **No infrastructure has been created.** The backend host type is chosen: option V, a 4 GB VM running `deploy/docker-compose.api-host.yml`. The VM provider, region and monthly cost await your approval (VERCEL_DEPLOYMENT.md §12.1). The earlier free-VM preparation was abandoned and removed (it remains in git history). |
 | Staging/UAT readiness | **Ready to deploy to staging once the host is approved.** The steps are in [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) §10, followed by the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §12. |
 | Production readiness | **Not yet.** It needs the external items in section 6 and explicit written authorization. |
 | Production deployment and customer communication | **Not done.** Neither has been authorized. |
@@ -147,7 +147,7 @@ is decided.
 
 **Infrastructure** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md), [DEPLOYMENT.md](DEPLOYMENT.md)). None of it exists yet.
 
-- **Your decision first:** the backend host and its monthly cost (VERCEL_DEPLOYMENT.md §12).
+- **Your decision first:** the VM provider, region and monthly cost for option V (VERCEL_DEPLOYMENT.md §12.1).
 - A private company git remote (nothing is pushed without approval) and CI that runs the suites in section 5.
 - A Vercel project (Pro for production) with per-environment variables, a fixed staging alias and
   protected previews.

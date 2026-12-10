@@ -13,6 +13,12 @@ users:
     ssh_authorized_keys:
       - "ssh-ed25519 REPLACE_WITH_THE_PUBLIC_KEY deploy"
 
+# 2 GB of swap absorbs ClamAV's signature-reload peak (up to about 2.8 GB, against about 1.4 GB normally) on a 4 GB server.
+swap:
+  filename: /swapfile
+  size: 2147483648
+  maxsize: 2147483648
+
 package_update: true
 package_upgrade: true
 packages:

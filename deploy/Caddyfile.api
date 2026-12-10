@@ -1,0 +1,23 @@
+# HTTPS for the API's own hostname on the backend host (deploy/docker-compose.api-host.yml). The website is on Vercel
+# and reaches this host only through its /api/* proxy; the API itself refuses requests without the origin-lock secret
+# (health checks excepted, for the uptime monitor). API_DOMAIN and ACME_EMAIL come from deploy/.env.
+{
+	email {$ACME_EMAIL}
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+	# Uploads are limited by the API (10 MB per file, 6 per request); this is an outer ceiling for a whole request.
+	request_body {
+		max_size 70MB
+	}
+	header {
+		-Server
+		-Via
+		X-Robots-Tag "noindex, nofollow"
+	}
+	# Only the API is served here. Anything else is not found.
+	@not_api not path /api/*
+	respond @not_api 404
+	reverse_proxy api:8000
+}
