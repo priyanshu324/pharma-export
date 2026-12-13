@@ -150,7 +150,9 @@ type the setup key or tap the `otpauth://` link on their phone.
 
 ## Deployment status
 
-Not deployed. The container images and compose stack were written and the standalone production
+Not deployed. Target (13 Dec 2026): website on Vercel; API, ClamAV and maintenance on Render
+(`render.yaml`); MongoDB Atlas. Staging awaits approval of the Render cost; see
+[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) §17. The container images and compose stack were written and the standalone production
 build was run and tested locally, but **Docker is not installed on the development machine, so the
 images have not been built or run**; build them on the target host (or in CI) and run the E2E test
 against the deployed domain before go-live.

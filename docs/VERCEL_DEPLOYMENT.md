@@ -1,4 +1,4 @@
-# Deployment: website on Vercel, API on a container host, MongoDB Atlas
+# Deployment: website on Vercel, API on Render, MongoDB Atlas
 
 Date: 10 December 2026. **This is the official deployment direction.** It replaces an earlier free-VM plan,
 which was abandoned before any infrastructure was created and has been removed from the repository.
@@ -6,10 +6,14 @@ which was abandoned before any infrastructure was created and has been removed f
 > **Status: prepared, not deployed.** No Vercel project, backend service, Atlas cluster, domain or email
 > account has been created. Nothing has been paid for, the code has not left this computer, and no
 > customer or manufacturer has been contacted. Section 13 lists what is done and what is not.
-> **Backend host chosen (10 Dec 2026): option V, a 4 GB Linux VM running
-> `deploy/docker-compose.api-host.yml`.** **VM provider approved for staging (10 Dec 2026): DigitalOcean,
-> Bangalore (BLR1), Basic 2 vCPU / 4 GB, about $24 a month** (§12.1). You create the droplet; nothing has been
-> created yet. Production hosting and its costs still need separate approval.
+> **Backend host (13 Dec 2026, owner's direction): Render**, from the `render.yaml` Blueprint: the API as a
+> web service, ClamAV as a private service and the maintenance as a cron job, all in Singapore (§17). Render's
+> free plan cannot run any of the three, so **staging costs about $33 a month on Render and needs your approval
+> before the Blueprint is applied** (§17.1). The code is on GitHub (`priyanshu324/pharma-export`, private);
+> `render.yaml` is committed locally and not pushed yet.
+>
+> This replaces option V (a VM running `deploy/docker-compose.api-host.yml`; §12.1, §16), which stays in the
+> repository as a fallback. The DigitalOcean droplet approved for option V is not used by the Render plan.
 
 Related documents:
 
@@ -393,10 +397,14 @@ If memory alerts persist on staging, move to 8 GB (about double the price).
   `deploy/Caddyfile.api`. Compose refuses to start without `API_DOMAIN`, `SITE_ORIGIN` and `PROXY_SHARED_SECRET`,
   so the backend cannot come up unlocked. `deploy/cloud-init.yaml` now adds 2 GB of swap.
 
+- Code pushed to the private GitHub repository `priyanshu324/pharma-export` (13 Dec 2026).
+- For Render, added `render.yaml` (API, private ClamAV, maintenance cron job; checked against Render's
+  published Blueprint schema) and `deploy/render/clamav.Dockerfile`. Neither has been built: Docker is not
+  installed here, and nothing has been deployed.
+
 **Not done, and still required (none of it exists yet):**
 
-- The staging droplet itself: DigitalOcean BLR1 is approved (§12.1), and you create the droplet.
-- A private git remote, and the push
+- Render: the cost approval (§17.1), the push of `render.yaml`, and applying the Blueprint
 - Atlas projects, clusters, the custom role, users and access lists
 - The backend services, clamd and the scheduled worker
 - The Vercel project, environment variables, the staging branch alias and Deployment Protection
@@ -478,3 +486,111 @@ stays on your computer, once you give me the server address.
 
 **Updates:** run `git pull` (or copy a new bundle), then `up -d --build`. **Rollback:** check out the previous
 tag and run `up -d --build`. Backups: `deploy/backup-mongodump.sh` from cron, with a read-only user (§9).
+
+## 17. Render: the official backend host (13 Dec 2026)
+
+**Status: prepared, not deployed.** `render.yaml` and `deploy/render/clamav.Dockerfile` are committed locally.
+No Render service, Atlas cluster or Vercel project exists.
+
+### 17.1 What Render needs, and what it costs
+
+Render's free plan exists only for web services, and it cannot run this backend:
+
+- Free web services block outbound SMTP ports 587 and 465. The API must send email: production refuses
+  `EMAIL_BACKEND=console`.
+- They cannot receive private-network traffic, they sleep after 15 minutes idle (about a minute to wake),
+  and Render may restart them at any time.
+- Private services (ClamAV) and cron jobs have no free plan.
+
+ClamAV needs about 1.4 GB. ClamAV's own Docker guide recommends 4 GB, mainly for the moment when it loads a
+second copy of the signatures during an update. `deploy/render/clamav.Dockerfile` turns that second copy off
+(`ConcurrentDatabaseReload no`), so 2 GB should be enough. The price is that new scans wait while signatures
+reload (a few times a day, under a minute each). During that window, uploads fail closed with
+`scan_unavailable`; no file is stored unscanned. Staging must measure the memory before production relies on it.
+
+| Service (Singapore) | Render plan | Monthly (December 2026) |
+|---|---|---|
+| API `pharma-api-staging` (web service) | `starter`: 0.5 CPU, 512 MB, one uvicorn worker | $7 |
+| ClamAV `pharma-clamav-staging` (private service, no public address) | `standard`: 1 CPU, 2 GB | $25 |
+| Maintenance `pharma-maintenance-staging` (cron job, every 30 minutes) | `starter`, billed per second | about $1 (Render's minimum) |
+| Render workspace | Hobby | $0 |
+| **Render total, staging** | | **about $33** |
+| Alternative: ClamAV on `pro` (2 CPU, 4 GB), as ClamAV recommends | | about $93 in total |
+
+The other parts of staging are free: Vercel Hobby (if its terms allow your staging use) and Atlas Free (M0).
+Production adds Vercel Pro ($20 per member) and Atlas M10 with point-in-time recovery (about $57 or more), so
+about $110–170 a month in total. Confirm prices on [Render pricing](https://render.com/pricing) before applying.
+
+Render cron jobs never run twice at once: a run that is still going delays the next one
+([cron jobs](https://render.com/docs/cronjobs)). That rules out duplicate maintenance runs.
+
+### 17.2 Atlas for Render
+
+- **Cluster:** create the staging cluster on AWS Singapore (`ap-southeast-1`), next to Render's Singapore region.
+  - Free (M0) runs MongoDB 8.0, but this project's suites were run on 7.0. Staging must pass the checks in §17.5
+    before 8.0 is accepted. A dedicated cluster (M10 and up) can be pinned to 7.0.
+- **IP access list:**
+  - Render's outbound addresses are **shared ranges per region**, used by other Render customers too. Copy
+    them from the service's **Connect → Outbound** tab and add only those ranges, never `0.0.0.0/0`.
+  - The database stays protected by its users, passwords and TLS. Addresses that belong only to you need
+    Render Dedicated IPs, which require a Render Pro workspace ($25 a month) plus a fee.
+- **Users:** follow [DEPLOYMENT.md](DEPLOYMENT.md).
+  - Create the custom role from `python -m app.cli db-role`; Atlas needs it in its Custom Roles page, not
+    `createRole`. Then create the application user `pharmaApp` with only that role.
+  - Create a separate schema user for `init-db`, and delete it afterwards.
+
+### 17.3 Applying the Blueprint (you, in the Render dashboard)
+
+1. Approve the cost (§17.1). Then I push `render.yaml`, after your separate yes.
+2. Render → **New → Blueprint** → connect GitHub → `priyanshu324/pharma-export`, branch `main`.
+3. Render prompts for each `sync: false` value; type them into Render only, never into chat. The API and the
+   maintenance job each ask for the same set:
+   - `FRONTEND_ORIGIN`: the Vercel staging alias;
+   - `MONGODB_URI`: `pharmaApp` only;
+   - `MONGODB_DB`, `BRAND_NAME` and `EMAIL_FROM`;
+   - `SMTP_HOST`, `SMTP_USERNAME` and `SMTP_PASSWORD`: a capture inbox for staging, so no real customer
+     receives anything.
+4. **Secrets Render generates:** `SECRET_KEY`, `MFA_ENCRYPTION_KEY` (in the `pharma-staging-shared` group) and
+   `PROXY_SHARED_SECRET`. Nobody types these.
+5. **Schema, once:** open the API service → **Shell**. Run `python -m app.cli init-db`, with `MONGODB_URI` set
+   to the schema user's address for that one command. Then delete the schema user in Atlas.
+6. **First staff account:** in the same Shell, run `python -m app.cli create-staff`, with the `super_admin`
+   role. Load no demonstration data: `seed-demo-catalogue` is not for production.
+
+### 17.4 Vercel
+
+Settings for the **Preview** environment, pointed at the Render staging API:
+
+| Setting | Value |
+|---|---|
+| Framework, root directory | Next.js; the repository root (`vercel.json` is already there) |
+| Install, build | `npm ci`; `npm run build` |
+| Production branch | `main` |
+| `BACKEND_URL` | the API's `https://…onrender.com` address |
+| `BACKEND_PROXY_SECRET` | the value of `PROXY_SHARED_SECRET` from Render. You copy it between the two dashboards; **never** give it a `NEXT_PUBLIC_` name. |
+| `NEXT_PUBLIC_SITE_URL` | the staging alias |
+
+- **Previews:** turn on Deployment Protection. Other preview addresses can't write, because the API accepts
+  only `FRONTEND_ORIGIN`.
+- **Production:** leave the Production environment's variables empty until production is approved, so no
+  deployment can reach production data.
+
+### 17.5 Staging checks before UAT
+
+- **Origin lock:**
+  - `https://<api>.onrender.com/api/health/ready` answers 200 with `database` and `malware_scanner` true.
+  - `/api/auth/csrf` answers 403 `origin_required` when called directly, and works through the Vercel site.
+- **Uploads:**
+  - The EICAR test file through the website is rejected with 422 `malware_detected`, quarantined and audited.
+  - A clean PDF is stored and can be downloaded only by the right roles.
+- **Worker:** `/api/health/worker` answers 200 after the first run. The cron job's **Runs** page shows one run
+  every 30 minutes, and never two at once.
+- **Database on MongoDB 8.0:**
+  - a transaction-backed workflow (payment verification) commits;
+  - an invalid document is refused by its validator;
+  - the indexes match `init-db`;
+  - `pharmaApp` cannot update or delete `audit_logs`.
+- **Suites:** `scripts/e2e-smoke.mjs` and the Playwright suite run against the staging alias, then the
+  DEPLOYMENT.md §12 checklist and the restore rehearsal (§9).
+- **To confirm on Render:** the request body limit for six 10 MB uploads through Vercel, the
+  `x-vercel-forwarded-for` header, and ClamAV memory over a full signature update.
