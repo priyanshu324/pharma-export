@@ -8,8 +8,8 @@ which was abandoned before any infrastructure was created and has been removed f
 > customer or manufacturer has been contacted. Section 13 lists what is done and what is not.
 > **Backend host (13 Dec 2026, owner's direction): Render**, from the `render.yaml` Blueprint: the API as a
 > web service, ClamAV as a private service and the maintenance as a cron job, all in Singapore (§17). Render's
-> free plan cannot run any of the three, so **staging costs about $33 a month on Render and needs your approval
-> before the Blueprint is applied** (§17.1). The code is on GitHub (`priyanshu324/pharma-export`, private);
+> free plan cannot run any of the three. **Approved by the owner for staging on 13 Dec 2026: about $93 a month
+> on Render, with ClamAV on 4 GB** (§17.1). The code is on GitHub (`priyanshu324/pharma-export`, private);
 > `render.yaml` is committed locally and not pushed yet.
 >
 > This replaces option V (a VM running `deploy/docker-compose.api-host.yml`; §12.1, §16), which stays in the
@@ -398,13 +398,13 @@ If memory alerts persist on staging, move to 8 GB (about double the price).
   so the backend cannot come up unlocked. `deploy/cloud-init.yaml` now adds 2 GB of swap.
 
 - Code pushed to the private GitHub repository `priyanshu324/pharma-export` (13 Dec 2026).
-- For Render, added `render.yaml` (API, private ClamAV, maintenance cron job; checked against Render's
-  published Blueprint schema) and `deploy/render/clamav.Dockerfile`. Neither has been built: Docker is not
-  installed here, and nothing has been deployed.
+- For Render, added `render.yaml`: the API, ClamAV (the official image) on the private network, and the
+  maintenance cron job. Its keys and plan and region values were checked against Render's published Blueprint
+  schema. The API image has not been built (Docker is not installed here), and nothing has been deployed.
 
 **Not done, and still required (none of it exists yet):**
 
-- Render: the cost approval (§17.1), the push of `render.yaml`, and applying the Blueprint
+- Render: the push of `render.yaml` and applying the Blueprint (the cost is approved, §17.1)
 - Atlas projects, clusters, the custom role, users and access lists
 - The backend services, clamd and the scheduled worker
 - The Vercel project, environment variables, the staging branch alias and Deployment Protection
@@ -489,7 +489,7 @@ tag and run `up -d --build`. Backups: `deploy/backup-mongodump.sh` from cron, wi
 
 ## 17. Render: the official backend host (13 Dec 2026)
 
-**Status: prepared, not deployed.** `render.yaml` and `deploy/render/clamav.Dockerfile` are committed locally.
+**Status: prepared, not deployed.** `render.yaml` is committed locally.
 No Render service, Atlas cluster or Vercel project exists.
 
 ### 17.1 What Render needs, and what it costs
@@ -502,24 +502,23 @@ Render's free plan exists only for web services, and it cannot run this backend:
   and Render may restart them at any time.
 - Private services (ClamAV) and cron jobs have no free plan.
 
-ClamAV needs about 1.4 GB. ClamAV's own Docker guide recommends 4 GB, mainly for the moment when it loads a
-second copy of the signatures during an update. `deploy/render/clamav.Dockerfile` turns that second copy off
-(`ConcurrentDatabaseReload no`), so 2 GB should be enough. The price is that new scans wait while signatures
-reload (a few times a day, under a minute each). During that window, uploads fail closed with
-`scan_unavailable`; no file is stored unscanned. Staging must measure the memory before production relies on it.
+ClamAV needs about 1.4 GB, and about 2.8 GB while it loads updated signatures beside the old ones. Its own
+Docker guide recommends 4 GB. **The owner chose 4 GB** (the `pro` plan) on 13 Dec 2026, so ClamAV runs the
+official image unchanged, and scanning never pauses for an update. A 2 GB plan was possible with
+`ConcurrentDatabaseReload no`, which pauses scans during each reload (uploads fail closed with `scan_unavailable`);
+it was not chosen.
 
 | Service (Singapore) | Render plan | Monthly (December 2026) |
 |---|---|---|
 | API `pharma-api-staging` (web service) | `starter`: 0.5 CPU, 512 MB, one uvicorn worker | $7 |
-| ClamAV `pharma-clamav-staging` (private service, no public address) | `standard`: 1 CPU, 2 GB | $25 |
+| ClamAV `pharma-clamav-staging` (private service, no public address) | `pro`: 2 CPU, 4 GB | $85 |
 | Maintenance `pharma-maintenance-staging` (cron job, every 30 minutes) | `starter`, billed per second | about $1 (Render's minimum) |
 | Render workspace | Hobby | $0 |
-| **Render total, staging** | | **about $33** |
-| Alternative: ClamAV on `pro` (2 CPU, 4 GB), as ClamAV recommends | | about $93 in total |
+| **Render total, staging (approved 13 Dec 2026)** | | **about $93** |
 
 The other parts of staging are free: Vercel Hobby (if its terms allow your staging use) and Atlas Free (M0).
 Production adds Vercel Pro ($20 per member) and Atlas M10 with point-in-time recovery (about $57 or more), so
-about $110–170 a month in total. Confirm prices on [Render pricing](https://render.com/pricing) before applying.
+about $170 a month in total. Confirm prices on [Render pricing](https://render.com/pricing) before applying.
 
 Render cron jobs never run twice at once: a run that is still going delays the next one
 ([cron jobs](https://render.com/docs/cronjobs)). That rules out duplicate maintenance runs.

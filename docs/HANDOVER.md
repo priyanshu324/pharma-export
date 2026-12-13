@@ -9,7 +9,7 @@ production launch.
 | Category | Status |
 |---|---|
 | Development roadmap | **Closed.** All planned engineering work is implemented, tested and committed. |
-| Deployment direction | **Website on Vercel, API, worker and malware scanner on a separate container host, MongoDB Atlas** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)). The repository is prepared, with an origin lock that is off by default and tested. **No infrastructure has been created.** Backend host (13 Dec 2026): **Render**, from `render.yaml` (API web service, private ClamAV, maintenance cron job, Singapore). Staging on Render costs about $33 a month and awaits your approval (VERCEL_DEPLOYMENT.md §17). Code is on the private GitHub repository `priyanshu324/pharma-export`. Option V (a VM) remains as a fallback. The earlier free-VM preparation was abandoned and removed (it remains in git history). |
+| Deployment direction | **Website on Vercel, API, worker and malware scanner on a separate container host, MongoDB Atlas** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)). The repository is prepared, with an origin lock that is off by default and tested. **No infrastructure has been created.** Backend host (13 Dec 2026): **Render**, from `render.yaml` (API web service, private ClamAV, maintenance cron job, Singapore). Staging on Render approved on 13 Dec 2026: about $93 a month, with ClamAV on 4 GB (VERCEL_DEPLOYMENT.md §17). Code is on the private GitHub repository `priyanshu324/pharma-export`. Option V (a VM) remains as a fallback. The earlier free-VM preparation was abandoned and removed (it remains in git history). |
 | Staging/UAT readiness | **Ready to deploy to staging once the host is approved.** The steps are in [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) §10, followed by the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §12. |
 | Production readiness | **Not yet.** It needs the external items in section 6 and explicit written authorization. |
 | Production deployment and customer communication | **Not done.** Neither has been authorized. |
@@ -147,7 +147,7 @@ is decided.
 
 **Infrastructure** ([VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md), [DEPLOYMENT.md](DEPLOYMENT.md)). None of it exists yet.
 
-- **Next:** approve the Render staging cost (about $33 a month, VERCEL_DEPLOYMENT.md §17.1), then push `render.yaml` and apply the Blueprint (§17.3).
+- **Next:** push `render.yaml` (after your yes), create the Atlas staging cluster, then apply the Blueprint (VERCEL_DEPLOYMENT.md §17.2–17.3). Render staging is approved at about $93 a month.
 - CI on the private GitHub repository that runs the suites in section 5.
 - A Vercel project (Pro for production) with per-environment variables, a fixed staging alias and
   protected previews.
